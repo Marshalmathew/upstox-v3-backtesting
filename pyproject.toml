@@ -1,0 +1,57 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "upstox-v3-backtesting"
+version = "0.5.0"
+description = "Local NSE equities, futures, and multi-leg options backtesting toolkit backed by Upstox V3/V2 APIs."
+readme = "SKILL.md"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+    "pandas>=2.0",
+    "pyarrow>=14.0",
+    "requests>=2.31",
+    "scipy>=1.11",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+]
+
+[tool.setuptools]
+package-dir = {"" = "scripts"}
+py-modules = [
+    "resolve_contracts",
+    "fetch_candles",
+    "nse_costs_and_rolls",
+    "audit_causality",
+    "backtest_engine",
+    "validation_suite",
+    "tearsheet",
+    "nse_calendar",
+    "calibrate_broker",
+    "corporate_actions",
+    "archive_expired_fo",
+    "trial_registry",
+    "returns_and_sizing",
+    "option_greeks",
+    "verify_real_data",
+    "robustness",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["scripts"]
+addopts = "-v"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W"]
+ignore = ["E402", "E501", "E702", "E731", "E741"]

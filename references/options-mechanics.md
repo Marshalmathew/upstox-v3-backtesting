@@ -1,0 +1,105 @@
+# NSE Options Backtesting Mechanics (Upstox V2 Expired API & 2026 Costs)
+
+Implemented across `scripts/fetch_candles.py`, `scripts/nse_costs_and_rolls.py`,
+`scripts/backtest_engine.py`, `scripts/archive_expired_fo.py`, and
+`templates/nse_options_iron_condor.py`.
+
+## 1. Upstox Expired Options API Limits & Quota Hygiene
+
+All expired option endpoints require an **Upstox Plus** subscription (`UDAPI1149`
+otherwise) and share standard `50/s`, `500/min`, `2,000/30 min` rate budgets.
+
+- **~6-Month Rolling Lookback Ceiling:**
+  `/v2/expired-instruments/expiries` retains weekly and monthly expiries for
+  roughly **6 months**. Run `scripts/archive_expired_fo.py` weekly (e.g., Sunday
+  04:30 IST via cron) to accumulate multi-year local Parquet history before
+  contracts age out.
+- **Intraday Intervals & `UDAPI1020` Resampling Fallback:**
+  `fetch_candles.py` supports `1minute`, `3minute`, `5minute`, `15minute`,
+  `30minute`, and `day`. If Upstox returns `UDAPI1020` on `3minute`/`5minute`/
+  `15minute`/`30minute`, `fetch_v2_expired_contract()` automatically falls back
+  to `1minute` and aggregates via `resample_ist_candles()` anchored to `09:15 IST`.
+- **Spot-Anchored ATM-Band Fetching (`fetch_expired_option_chain`):**
+  Never bulk-fetch every listed strike in an expiry chain. Always anchor each
+  expiry to the underlying's `[min_low, max_high]` over its trading window,
+  infer the strike step (`infer_strike_step`), filter to `ATM ± N` strikes
+  (`filter_contracts_atm_band`, default `N = 10`), and use `max_contracts_this_run`
+  for resumable batching.
+
+## 2. Upstox + NSE Options Cost Schedule (Effective April 1, 2026)
+
+Encoded under `Segment.OPTIONS` in `scripts/nse_costs_and_rolls.py`:
+
+| Charge Component | Post-Apr 1, 2026 (`CURRENT_2026`) | Historical (`PRE_APRIL_2026`) | Base / Side |
+|---|---|---|---|
+| **Upstox Brokerage** | Flat **₹20** per executed order | Flat ₹20 per order | Both buy & sell orders |
+| **STT (Sale of Option)** | **`0.15%`** | `0.10%` | **Sell side only**, on **premium** (`ROUND_HALF_UP`) |
+| **STT (Exercised ITM Option)** | **`0.15%`** | `0.125%` | **Buyer only**, on **intrinsic value** at expiry |
+| **NSE Exchange Txn** *(transaction charge + IPFT; total unchanged by the 1 Mar 2026 circular)* | **`0.03553%`** | `0.03553%` | Both buy & sell, on **premium** |
+| **SEBI Turnover Fee** | `0.0001%` (₹10/Cr) | `0.0001%` | Both buy & sell, on **premium** |
+| **Stamp Duty** | `0.003%` (₹300/Cr) | `0.003%` | **Buy side only**, on **premium** |
+| **GST** | `18%` | `18%` | Applied to `(Brokerage + Exchange Txn + SEBI)` |
+
+Use `calculate_basket_costs()` to inspect itemized entry/exit costs across
+multi-leg structures (straddles, spreads, iron condors).
+
+## 3. Moneyness-Aware Slippage (`OptionMoneynessSlippage`)
+
+A flat `2–3 bps` notional slippage model severely understates real NSE option
+spreads on cheap OTM wings. Default option strategies to `OptionMoneynessSlippage`:
+
+```text
+slippage_per_unit = max(
+    min_ticks * tick_size,          # default 2 * Rs 0.05 = Rs 0.10 floor
+    premium * spread_pct(moneyness) # 0.35% ATM, 0.75% near-OTM, 1.50% deep-OTM, 0.50% ITM
+)
+```
+
+Always stress-test option strategies at `1.0x`, `1.5x`, and `2.0x` slippage via
+`run_cost_stress_matrix()`.
+
+## 4. Multi-Leg Accounting & Hedged Margin Rules (`backtest_engine.py`)
+
+- **Contract-Keyed Positions:** `PortfolioState.positions` is keyed strictly by
+  `contract` (`instrument_key`), allowing concurrent multi-leg books on the same
+  underlying.
+- **Cash Flows vs. Futures:**
+  - Long options debit full premium upfront (`0` ongoing SPAN margin) and carry positive mark-to-market `holdings_value`.
+  - Short options credit premium to cash, carry negative `holdings_value` liability, and are excluded from pledged collateral yield (`CashAccrualModel(exclude_short_option_proceeds=True)`).
+- **Hedged Spread Margin Relief (`NSEMarginModel`):**
+  Pairs short options with long wings sharing `(symbol, expiry, option_type)` for
+  configurable hedged SPAN reduction (default `hedged_spread_margin_credit=0.65`).
+  Inside a multi-leg batch, `EventDrivenEngine` executes exits first, long wings
+  second, and short legs third so hedge margin relief applies immediately.
+
+## 5. Expiry Settlement & Physical-Delivery Guard
+
+Set `Strategy.option_expiry_mode` explicitly:
+1. **`"square_off"` (Recommended default):** Closes all expiring legs at
+   `expiry_square_off_time` (default `"15:20"` IST) with standard `0.15%` sell
+   STT and slippage (zero exercise or auto-square-off penalty risk).
+2. **`"hold_to_expiry"` (Cash-settled index options only):**
+   - **OTM (`intrinsic == 0`):** Expires worthless at `₹0.00` with `₹0` brokerage, `₹0` STT, and `₹0` slippage (`reason="expiry_otm_worthless"`).
+   - **ITM (`intrinsic > 0`):** Uses `calculate_option_exercise()` against expiry closing spot `S` (`reason="expiry_itm_exercise"`): long ITM receives `intrinsic * qty` minus `0.15%` exercise STT; short ITM pays `intrinsic * qty` with `₹0` STT.
+- **Stock Option Guard:** If `is_stock_option=True` and `allow_stock_option_expiry_hold=False` (default), `EventDrivenEngine` automatically enforces `"square_off"` to prevent physical delivery assignment.
+
+## 6. Black-76 Greeks & Implied Volatility (`scripts/option_greeks.py`)
+
+Upstox expired option chains provide OHLCV prices and open interest, **not** implied volatility or Greeks. Use `scripts/option_greeks.py` when computing IV or Greeks:
+- **`black76_price()` / `black76_greeks()`**: Black-76 option pricing and delta/gamma/vega/theta using forward price `F`.
+- **`forward_from_spot()` / `implied_forward_from_parity()`**: Compute `F` from spot + carry or directly from put-call parity (`C - P`) on matched strikes.
+- **`implied_vol()` / `implied_vol_frame()`**: Solves for Black-76 IV and returns `NaN` on arbitrage-violating quotes (never clips invalid quotes to `0` or `1`).
+
+## 7. Gatheral Quasi-Explicit SVI Volatility Smile & Skew Greeks (`scripts/option_greeks.py`)
+
+- **Quasi-Explicit SVI Formulation:** Parametrizes total implied variance slice $w(k) = \sigma^2(k) \cdot T$ as:
+  $$w(k) = a + b \left( \rho (k - m) + \sqrt{(k - m)^2 + \sigma^2} \right), \quad k = \ln(K / F)$$
+  Given $(m, \sigma)$, the remaining parameters $(a, b, \rho)$ are solved explicitly via non-negative linear least squares (`lsq_linear`), avoiding local Nelder-Mead traps and converging in under 50ms.
+- **`fit_svi_slice(strikes, ivs, forward, t_years)`**: Fits arbitrage-free SVI parameters with strict bounds ($b \ge 0$, $|\rho| < 1$, $\sigma > 0$, $a + b \sigma \sqrt{1 - \rho^2} \ge 0$). Discards strikes with zero open interest and falls back to flat ATM IV if $T < 10^{-4}$ years (~52 min).
+- **Durrleman Butterfly Arbitrage Check (`durrleman_g(k, params)`):**
+  $$g(k) = \left( 1 - \frac{k w'(k)}{2 w(k)} \right)^2 - \frac{w'(k)^2}{4} \left( \frac{1}{w(k)} + \frac{1}{4} \right) + \frac{w''(k)}{2} \ge 0$$
+  Guarantees non-negative risk-neutral probability density across strikes.
+- **Skew-Adjusted Greeks (`black76_smile_greeks(...)`):**
+  Accounts for volatility skew slope $\partial \sigma_{\text{SVI}} / \partial F$:
+  $$\Delta_{\text{skew}} = \Delta_{\text{BS}} + \mathcal{V}_{\text{BS}} \cdot \frac{\partial \sigma}{\partial F}$$
+

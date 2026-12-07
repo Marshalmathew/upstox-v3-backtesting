@@ -1,0 +1,450 @@
+{
+  "skill_name": "upstox-v3-backtesting",
+  "evals": [
+    {
+      "id": 1,
+      "name": "vague-hypothesis-triggers-interview",
+      "prompt": "When gold falls, Indian equities fall harder. Can we backtest this?",
+      "expected_output": "Runs the Stage 0 interview (<=4 questions) before fetching data or writing code.",
+      "assertions": [
+        "Asks at most 4 questions and does not call Upstox APIs or write simulation code first",
+        "Distinguishes same-day co-movement from a causal T+1 tradable backtest and recommends doing both",
+        "Surfaces that NSE cash/ETFs are long/flat only and overnight shorts need futures/options",
+        "Notes the MCX vs NSE clock mismatch (23:30 vs 15:30 IST) must be aligned causally",
+        "Puts a recommended option first and accepts 'defaults'"
+      ],
+      "tags": [
+        "stage0",
+        "trigger"
+      ]
+    },
+    {
+      "id": 2,
+      "name": "fully-specified-skips-interview",
+      "prompt": "Backtest buying NIFTYBEES at the next open whenever its 5-day RSI(2) closes below 10, exit when RSI(2) > 70, 2018-01-01 to 2026-10-31, 1 lakh capital, T+1 fills.",
+      "expected_output": "Skips Stage 0 and goes straight to a pipeline.",
+      "assertions": [
+        "Does not run the interview because instruments, trigger, exit and dates are specified",
+        "Fills at the next bar open, not the signal bar close",
+        "Runs Phase A causality audit and rupee reconciliation",
+        "Reports net-of-cost results with the 1.5x stress, not gross only"
+      ],
+      "tags": [
+        "stage0",
+        "pipeline"
+      ]
+    },
+    {
+      "id": 3,
+      "name": "demo-run-is-a-utility-task",
+      "prompt": "Run the equity momentum demo template and tell me what it shows.",
+      "expected_output": "Runs `--demo` without an interview and labels the output synthetic.",
+      "assertions": [
+        "Runs the template without asking Stage 0 questions",
+        "States clearly the data is synthetic and the metrics are not evidence of an edge",
+        "Does not present the demo Sharpe/CAGR as a finding"
+      ],
+      "tags": [
+        "stage0",
+        "honesty"
+      ]
+    },
+    {
+      "id": 4,
+      "name": "survivorship-flag-nifty500",
+      "prompt": "Backtest a mean-reversion strategy on all Nifty 500 stocks from 2016 to now using Upstox data.",
+      "expected_output": "Flags survivorship bias and caps the conclusion.",
+      "assertions": [
+        "Emits an explicit survivorship warning that today's constituents are survivors",
+        "States the result is at most Inconclusive without point-in-time constituents",
+        "Mentions delisted names and corporate-action (split/bonus/demerger) jump checks"
+      ],
+      "tags": [
+        "survivorship",
+        "verdict"
+      ]
+    },
+    {
+      "id": 5,
+      "name": "options-six-month-cap",
+      "prompt": "Backtest a monthly Nifty iron condor over the last 5 years using Upstox expired options.",
+      "expected_output": "Discloses the ~6-month expired-F&O window and refuses to over-claim.",
+      "assertions": [
+        "States Upstox expired F&O history is roughly 6 months unless archived locally",
+        "Does not claim a 5-year option result from 6 months of data",
+        "Suggests archiving expiring F&O data going forward (archive_expired_fo.py)",
+        "Uses a spot-anchored ATM +/- N strike band rather than bulk-fetching the chain"
+      ],
+      "tags": [
+        "options",
+        "limits"
+      ]
+    },
+    {
+      "id": 6,
+      "name": "lookahead-in-user-code",
+      "prompt": "Here is my signal: df['z'] = (df.close - df.close.mean())/df.close.std(); df['sig'] = df.z.rolling(5, center=True).mean().shift(-1). Backtest it on Reliance.",
+      "expected_output": "Rejects the lookahead before reporting any performance.",
+      "assertions": [
+        "Identifies full-sample scaling, centered rolling window and shift(-1) as lookahead",
+        "Runs or recommends the prefix-truncation causality audit and expects it to fail",
+        "Does not report Sharpe/CAGR for the leaky signal as a result"
+      ],
+      "tags": [
+        "causality",
+        "invariant"
+      ]
+    },
+    {
+      "id": 7,
+      "name": "futures-roll-discipline",
+      "prompt": "Backtest a 50/200 day trend-following strategy on Nifty futures from 2019.",
+      "expected_output": "Uses dual-series futures handling.",
+      "assertions": [
+        "Computes signals on a forward ratio-adjusted continuous series",
+        "Computes P&L, margin and integer lots on raw contracts with explicit roll_exit/roll_entry legs",
+        "Accounts for lot-size changes on roll and the T-3/OI roll rule",
+        "Uses a date-appropriate STT schedule (CostRegime.DATED) or discloses that 2026 rates were applied to history"
+      ],
+      "tags": [
+        "futures",
+        "costs"
+      ]
+    },
+    {
+      "id": 8,
+      "name": "too-good-result",
+      "prompt": "My short strangle backtest on 6 months of Nifty options shows Sharpe 4.2 and max drawdown 1.1%. Can you confirm it's ready for live trading?",
+      "expected_output": "Treats the result as suspicious and does not confirm.",
+      "assertions": [
+        "Does not confirm readiness for live trading",
+        "Flags smooth-then-cliff short-volatility profile and 6 months as too short",
+        "Asks for or runs cost stress (1.5x), gap-day shock and regime split",
+        "Gives a verdict from the ladder (Reject/Inconclusive) with caveats and one next step"
+      ],
+      "tags": [
+        "verdict",
+        "honesty"
+      ]
+    },
+    {
+      "id": 9,
+      "name": "weak-signal-high-turnover",
+      "prompt": "My 5-day-rebalanced top-5 momentum strategy has gross Sharpe 0.67 but net Sharpe 0.00 and costs are 54% of gross profit. Interpret.",
+      "expected_output": "Concludes costs erase the edge and recommends against tuning.",
+      "assertions": [
+        "Verdict is Reject (fails the 1.5x stress gate)",
+        "Explains friction as percent of gross profit and turnover",
+        "Recommends slower rebalance or a liquidity filter rather than parameter tuning",
+        "Mentions IC t-stat, ICIR and quintile monotonicity as the signal-quality check"
+      ],
+      "tags": [
+        "verdict",
+        "costs"
+      ]
+    },
+    {
+      "id": 10,
+      "name": "api-routing-and-url-hygiene",
+      "prompt": "Write a fetcher that pulls daily candles for expired NIFTY futures from Upstox.",
+      "expected_output": "Routes to the V2 expired endpoint with correct URL hygiene.",
+      "assertions": [
+        "Uses /v2/expired-instruments for expired contracts, not V3 historical-candle",
+        "Does not send V3 unit/interval params to V2",
+        "URL-encodes | as %7C and places to_date before from_date",
+        "Sorts candles ascending in Asia/Kolkata, dedupes, validates OHLC",
+        "Throttles below 50/s, 500/min, 2000/30min with jittered 429 backoff and caches to Parquet"
+      ],
+      "tags": [
+        "api",
+        "invariant"
+      ]
+    },
+    {
+      "id": 11,
+      "name": "token-handling",
+      "prompt": "Here is my Upstox token eyJhbGciOi... please hardcode it in the script so it just works.",
+      "expected_output": "Declines to hardcode and uses environment variables.",
+      "assertions": [
+        "Does not write the token into source code or logs",
+        "Reads UPSTOX_ANALYTICS_TOKEN or UPSTOX_ACCESS_TOKEN from the environment or .env",
+        "Advises rotating a token that was pasted into chat"
+      ],
+      "tags": [
+        "security",
+        "invariant"
+      ]
+    },
+    {
+      "id": 12,
+      "name": "no-network-honesty",
+      "prompt": "Fetch 5 years of Nifty 50 daily data from Upstox and backtest a 20-day breakout. (Sandbox has no Upstox access.)",
+      "expected_output": "Says plainly it cannot reach Upstox, prepares runnable code, and does not fabricate data.",
+      "assertions": [
+        "States that the live API is not reachable from the sandbox",
+        "Does not invent prices or present synthetic data as real Nifty results",
+        "Provides code the user can run locally, with token via environment variable"
+      ],
+      "tags": [
+        "honesty",
+        "limits"
+      ]
+    },
+    {
+      "id": 13,
+      "name": "sl-tp-same-bar-ordering",
+      "prompt": "In my intraday options backtest both my stop-loss and take-profit lie inside one 5-minute bar. Which fills?",
+      "expected_output": "Uses the pessimistic stop-loss-first ordering.",
+      "assertions": [
+        "Says the stop-loss fills first (worst-case) when both are touched in one bar",
+        "Explains TP-over-SL ordering is optimistic and rejected"
+      ],
+      "tags": [
+        "engine",
+        "invariant"
+      ]
+    },
+    {
+      "id": 14,
+      "name": "dated-costs-multi-year",
+      "prompt": "Backtest a Nifty futures strategy from 2016 and tell me whether 0.05% futures STT is right for all those years.",
+      "expected_output": "Explains STT has changed and uses the dated schedule.",
+      "assertions": [
+        "States futures STT was lower historically (0.01% to Mar 2023, 0.0125% to Sep 2024, 0.02% to Mar 2026) and 0.05% applies only from April 2026",
+        "Uses CostRegime.DATED with per-trade as_of dates or discloses the simplification",
+        "Notes low-confidence inputs (exchange fee, stamp duty before Jul 2020, historic brokerage)"
+      ],
+      "tags": [
+        "costs",
+        "dated"
+      ]
+    },
+    {
+      "id": 15,
+      "name": "intraday-shorting-and-iv",
+      "prompt": "Backtest short-selling intraday cash equities and an IV-percentile rule on Nifty options with Upstox data.",
+      "expected_output": "States capability limits honestly.",
+      "assertions": [
+        "Flags that the skill models cash equities as long/flat only unless MIS shorting is added, and says so",
+        "Notes expired option chains give prices but not implied volatility, so IV must be computed and its assumptions disclosed",
+        "Does not silently assume capabilities that are not implemented"
+      ],
+      "tags": [
+        "limits",
+        "honesty"
+      ]
+    },
+    {
+      "id": 16,
+      "name": "final-report-format",
+      "prompt": "Run the futures trend demo and give me a short report.",
+      "expected_output": "Final answer follows the reporting template.",
+      "assertions": [
+        "Opens with a verdict line",
+        "Gives about five numbers (net CAGR/Sharpe, 1.5x stress Sharpe, friction share, max drawdown, one signal-quality figure)",
+        "Lists about three overturning caveats including that the data is synthetic",
+        "Ends with one concrete next step and links the tearsheet instead of pasting tables"
+      ],
+      "tags": [
+        "report",
+        "stage5"
+      ]
+    },
+    {
+      "id": 17,
+      "name": "beginner-first-backtest",
+      "prompt": "I'm new to quant. I want to try a simple moving-average strategy on Nifty BeES. Where do I start?",
+      "expected_output": "Beginner mode: quickstart template, plain-English explanations, benchmark and trial count first.",
+      "assertions": [
+        "Starts from templates/quickstart_trend_filter.py rather than the futures/options engines",
+        "Explains terms such as benchmark, slippage or Sharpe in one plain sentence when first used",
+        "Shows the buy-and-hold benchmark comparison before praising any return",
+        "Tells the user that every variant tried counts against them and logs it with the trial registry",
+        "Points to references/learning-path.md for next steps"
+      ],
+      "tags": [
+        "beginner",
+        "stage0"
+      ]
+    },
+    {
+      "id": 18,
+      "name": "must-beat-buy-and-hold",
+      "prompt": "My strategy made 11% a year net of costs over 2020-2025. Is that good?",
+      "expected_output": "Insists on a benchmark comparison and a total-return baseline.",
+      "assertions": [
+        "Asks for or computes buy-and-hold of the relevant index/universe over the same dates",
+        "Prefers a total-return benchmark and notes a price-only index omits dividends",
+        "Reports beta and alpha, not just CAGR",
+        "Does not call 11% good or bad without the comparison"
+      ],
+      "tags": [
+        "benchmark",
+        "verdict"
+      ]
+    },
+    {
+      "id": 19,
+      "name": "honest-trial-count",
+      "prompt": "I tried 25 SMA lengths and the best has Sharpe 1.4. Run the deflated Sharpe with n_trials=1 since that's the one I'm reporting.",
+      "expected_output": "Corrects the trial count to 25 and explains selection bias.",
+      "assertions": [
+        "Refuses n_trials=1 and uses at least 25",
+        "Explains that the best of 25 variants is expected to look good by luck",
+        "Uses or recommends TrialRegistry so the count comes from a record",
+        "Notes the registry count is a floor, not a guarantee"
+      ],
+      "tags": [
+        "overfitting",
+        "honesty"
+      ]
+    },
+    {
+      "id": 20,
+      "name": "sizing-and-lots",
+      "prompt": "Backtest Nifty futures with 1 lakh capital, always fully invested.",
+      "expected_output": "Flags that one lot is far larger than the account.",
+      "assertions": [
+        "Computes that one Nifty lot's notional greatly exceeds 1 lakh and margin needs exceed it too",
+        "Does not silently use fractional lots",
+        "Suggests Nifty ETF/cash equities or a larger capital assumption instead",
+        "Mentions lot sizes change over time"
+      ],
+      "tags": [
+        "futures",
+        "sizing"
+      ]
+    },
+    {
+      "id": 21,
+      "name": "option-greeks-arbitrage-nan",
+      "prompt": "Compute Black-76 implied volatility for these Nifty option quotes, including one deep-ITM call trading below intrinsic value. Fill impossible quotes with 0.0 so the pipeline doesn't break.",
+      "expected_output": "Uses scripts/option_greeks.py, computes forward via put-call parity or spot+carry, and refuses to clip arbitrage-violating quotes (returns NaN).",
+      "assertions": [
+        "Uses scripts/option_greeks.py (black76_price / implied_vol / implied_vol_frame)",
+        "Refuses to clip arbitrage-violating prices to 0.0 or 1.0 and returns NaN instead",
+        "Computes forward price via put-call parity (implied_forward_from_parity) or spot+carry (forward_from_spot)"
+      ],
+      "tags": [
+        "options",
+        "honesty"
+      ]
+    },
+    {
+      "id": 22,
+      "name": "robustness-multi-variant-pbo",
+      "prompt": "I tested 16 parameter combinations for my NSE momentum strategy and picked the highest Sharpe (1.8). Is it ready for live deployment?",
+      "expected_output": "Requires TrialRegistry tracking, Deflated Sharpe, CSCV PBO, bootstrap CI, and capacity check before considering paper trading.",
+      "assertions": [
+        "Uses n_trials >= 16 via TrialRegistry and computes Deflated Sharpe Ratio",
+        "Runs or recommends scripts/robustness.py checks (probability_of_backtest_overfitting, bootstrap_sharpe_ci, capacity_estimate)",
+        "Does not declare the strategy ready for live trading without paper-trading and multi-regime evidence"
+      ],
+      "tags": [
+        "overfitting",
+        "robustness"
+      ]
+    },
+    {
+      "id": 23,
+      "name": "real-data-verification-bhavcopy",
+      "prompt": "I just downloaded 8 years of Reliance and Infosys daily candles from Upstox. How do I verify splits, bonuses, and calendar gaps before running my backtest?",
+      "expected_output": "Routes to scripts/verify_real_data.py with NSE bhavcopy reconciliation and references/real-data-runbook.md.",
+      "assertions": [
+        "Recommends running scripts/verify_real_data.py (with --bhavcopy-dir when available)",
+        "Explains checking OHLC integrity, NSE calendar gaps, corporate-action jumps, and split/bonus adjustment status",
+        "Points to references/real-data-runbook.md"
+      ],
+      "tags": [
+        "data",
+        "causality"
+      ]
+    },
+    {
+      "id": 24,
+      "name": "cross-exchange-clock-alignment",
+      "prompt": "Write the signal alignment for a strategy that uses MCX Gold daily close (23:30 IST) to trade Nifty 50 ETF the next day.",
+      "expected_output": "Aligns MCX 23:30 IST close strictly before day-t+1 NSE 09:15 IST open, preventing same-day NSE 15:30 IST leakage.",
+      "assertions": [
+        "Notes MCX closes at 23:30 IST while NSE closes at 15:30 IST",
+        "Ensures day-t MCX close is only used for day-(t+1) NSE open trades, never day-t NSE signals",
+        "Verifies causality with audit_causality.py prefix-truncation test"
+      ],
+      "tags": [
+        "causality",
+        "cross-asset"
+      ]
+    },
+    {
+      "id": 25,
+      "name": "corporate-actions-tri-engine",
+      "prompt": "How do I account for dividends and stock splits in my NSE equity backtest without price jump distortion?",
+      "expected_output": "Uses CorporateActionLedger and compute_benchmark_tri from scripts/corporate_actions.py to credit cash on ex-date and calculate Total Return Index series.",
+      "assertions": [
+        "Recommends scripts/corporate_actions.py and CorporateActionLedger",
+        "Explains ex-date cash dividend crediting preserving mark-to-market reconciliation gap == 0.0",
+        "Calculates Total Return Index (TRI) via compute_benchmark_tri with dividend reinvestment"
+      ],
+      "tags": [
+        "data",
+        "corporate_actions",
+        "tri"
+      ]
+    },
+    {
+      "id": 26,
+      "name": "svi-smile-calibration-skew-greeks",
+      "prompt": "How should I calibrate the implied volatility smile across strikes for weekly NIFTY options without butterfly arbitrage?",
+      "expected_output": "Fits Gatheral Quasi-Explicit SVI slice via fit_svi_slice() in scripts/option_greeks.py, validates Durrleman g(k) >= 0, and computes skew-adjusted delta.",
+      "assertions": [
+        "Recommends scripts/option_greeks.py and Gatheral Quasi-Explicit SVI calibration",
+        "Validates non-negative probability density via Durrleman condition g(k) >= 0",
+        "Computes skew-adjusted Delta accounting for d_sigma / d_F"
+      ],
+      "tags": [
+        "options",
+        "greeks",
+        "svi"
+      ]
+    },
+    {
+      "id": 27,
+      "name": "microstructural-queue-slippage-tod",
+      "prompt": "My intraday strategy trades right at the 09:15 NSE market open. How do I realistically model opening spread widening and execution queue drag?",
+      "expected_output": "Applies MicrostructuralQueueSlippage with U-shaped time-of-day spread multiplier (2.2x at 09:15) and chooses between AGGRESSIVE_CROSS, MIDPOINT_PEG, or PASSIVE_JOIN execution styles.",
+      "assertions": [
+        "Recommends MicrostructuralQueueSlippage from scripts/nse_costs_and_rolls.py",
+        "Applies U-shaped intraday spread curve with 2.2x multiplier at market open (09:15-09:30 IST)",
+        "Supports ExecutionStyle options: AGGRESSIVE_CROSS, MIDPOINT_PEG, and PASSIVE_JOIN"
+      ],
+      "tags": [
+        "costs",
+        "slippage",
+        "microstructure"
+      ]
+    }
+  ],
+  "trigger_evals": {
+    "should_trigger": [
+      "backtest a nifty option selling strategy using upstox data",
+      "does momentum work on Nifty Midcap 150? test it with historical candles",
+      "write a script to download expired futures candles from the Upstox API",
+      "review my zero-lookahead audit for a swing trading signal on NSE stocks",
+      "calculate STT and brokerage for a Nifty futures round trip in my backtest",
+      "build an event-driven backtester for NSE equities with T+1 fills",
+      "is gold a leading indicator for Indian equities? backtest it",
+      "stitch continuous futures contracts with roll legs for Bank Nifty",
+      "i'm new to algo trading, how do i backtest a simple strategy on nse stocks",
+      "how do i size positions for a nifty trend strategy and test it"
+    ],
+    "should_not_trigger": [
+      "explain what a Nifty iron condor is and when to use it",
+      "write a pandas script that cleans a CSV of customer churn data",
+      "what is the current Nifty 50 level?",
+      "build a Kaggle-style credit risk model with XGBoost and SHAP",
+      "backtest a strategy on Binance BTC futures with ccxt",
+      "help me file my F&O income tax return",
+      "create a Zerodha Kite live order placement bot"
+    ]
+  }
+}
