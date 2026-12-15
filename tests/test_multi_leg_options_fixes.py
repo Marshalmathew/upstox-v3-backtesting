@@ -6,7 +6,6 @@ from datetime import datetime
 
 import pandas as pd
 import pytest
-
 from backtest_engine import (
     Action,
     ClockGatedDataHandler,
