@@ -455,6 +455,8 @@ class UpstoxContractResolver:
 
         results: list[ExpiredContractMeta] = []
         for item in raw_contracts:
+            raw_tick = float(item.get("tick_size", 0.05))
+            norm_tick = raw_tick / 100.0 if raw_tick > 1.0 else raw_tick
             results.append(
                 ExpiredContractMeta(
                     underlying_key=underlying_key,
@@ -462,7 +464,7 @@ class UpstoxContractResolver:
                     trading_symbol=str(item.get("trading_symbol", item["instrument_key"])),
                     expiry=str(item.get("expiry", expiry_date)),
                     lot_size=int(item.get("lot_size", 1)),
-                    tick_size=float(item.get("tick_size", 0.05)),
+                    tick_size=norm_tick,
                     instrument_type=str(item.get("instrument_type", contract_type.upper())),
                     strike_price=(
                         float(item["strike_price"])

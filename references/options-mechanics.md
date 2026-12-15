@@ -25,6 +25,17 @@ otherwise) and share standard `50/s`, `500/min`, `2,000/30 min` rate budgets.
   infer the strike step (`infer_strike_step`), filter to `ATM ± N` strikes
   (`filter_contracts_atm_band`, default `N = 10`), and use `max_contracts_this_run`
   for resumable batching.
+- **Upstox V2 Expired Quirks (Off-Grid Timestamps & Paise `tick_size`):**
+  - Upstox V2 `5minute` (and other intraday) expired option candles occasionally
+    anchor buckets to the contract's first trade minute (e.g., `09:16, 09:21, 09:26`).
+    `fetch_v2_expired_contract()` causally shifts off-grid bars forward to the
+    next standard NSE `09:15`-anchored bar at or after `ts + N` via
+    `align_offgrid_intraday_timestamps()` (e.g., `09:16 -> 09:25` for `5minute`,
+    avoiding 1-minute lookahead on `[09:16, 09:21)` close).
+  - Upstox V2 expired metadata reports `tick_size` in paise (`5.0` instead of
+    `0.05` INR). Both `resolve_contracts.py` and `fetch_candles.py` normalize
+    `tick_size > 1.0` by dividing by `100.0` so `OptionMoneynessSlippage`
+    applies `₹0.05` ticks rather than `₹5.00`.
 
 ## 2. Upstox + NSE Options Cost Schedule (Effective April 1, 2026)
 
@@ -67,10 +78,26 @@ Always stress-test option strategies at `1.0x`, `1.5x`, and `2.0x` slippage via
   - Long options debit full premium upfront (`0` ongoing SPAN margin) and carry positive mark-to-market `holdings_value`.
   - Short options credit premium to cash, carry negative `holdings_value` liability, and are excluded from pledged collateral yield (`CashAccrualModel(exclude_short_option_proceeds=True)`).
 - **Hedged Spread Margin Relief (`NSEMarginModel`):**
-  Pairs short options with long wings sharing `(symbol, expiry, option_type)` for
-  configurable hedged SPAN reduction (default `hedged_spread_margin_credit=0.65`).
+  Pairs short options with long wings sharing `(symbol, option_type)` where
+  `long.expiry >= short.expiry` (longest-dated long wings paired first), so
+  vertical, calendar, and diagonal spreads receive configurable hedged SPAN
+  reduction (default `hedged_spread_margin_credit=0.65`). Unmatched long-wing
+  quantity (`long_qty - already_matched_short_qty`) is tracked per contract so a
+  second short leg is never over-credited against an already-paired long leg.
   Inside a multi-leg batch, `EventDrivenEngine` executes exits first, long wings
   second, and short legs third so hedge margin relief applies immediately.
+- **Atomic Multi-Leg Execution (`OrderIntent.atomic_group`):**
+  Set `atomic_group="<group_id>"` on all legs of a spread, strangle, iron condor,
+  or double diagonal. `EventDrivenEngine` pre-validates fill-time bar availability
+  (`raw_open > 0` for every leg) and total post-basket margin utilization
+  (including estimated entry friction) before executing any leg—eliminating
+  partial fills and orphan legs.
+- **Intraday Signal Clock (`timeline_from_signal_only=True`) & Expiry Fallbacks:**
+  Pass `timeline_from_signal_only=True` to `ClockGatedDataHandler` for intraday
+  options strategies so stray off-grid contract bars cannot inject phantom ticks
+  into the simulation clock. Inspect `result.stats_counters["expiry_square_off_fallbacks"]`
+  (or `result.expiry_square_off_fallbacks`) to verify whether `15:20` expiry exits
+  used live quotes or `last_mark_price`.
 
 ## 5. Expiry Settlement & Physical-Delivery Guard
 

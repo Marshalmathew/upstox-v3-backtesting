@@ -195,6 +195,7 @@ def resample_ist_candles(
     else:
         ts_col = ts_col.dt.tz_convert(IST_TZ)
     work["timestamp"] = ts_col
+    work["timestamp"] = ts_col
     work = work.sort_values("timestamp").reset_index(drop=True)
 
     # Compute session-anchored bucket timestamp per day: 09:15 + floor((t - 09:15)/N)*N
@@ -222,6 +223,60 @@ def resample_ist_candles(
     agg["volume"] = agg["volume"].astype("int64")
     agg["open_interest"] = agg["open_interest"].astype("int64")
     return agg[CANDLE_COLUMNS].reset_index(drop=True)
+
+
+def align_offgrid_intraday_timestamps(
+    df: pd.DataFrame,
+    interval_minutes: int,
+    *,
+    filter_regular_session: bool = True,
+) -> pd.DataFrame:
+    """Causally align off-grid Upstox V2 intraday timestamps to standard NSE 09:15-anchored bars.
+
+    Upstox V2 expired option candles occasionally anchor buckets to the contract's
+    first trade minute (e.g., 09:16, 09:21, 09:26). An off-grid bar starting at `ts`
+    with duration `N` minutes closes at `ts + N`, so it is causally shifted forward
+    to the next standard NSE grid timestamp >= `ts + N` (e.g. 09:16 -> 09:25 for 5-min).
+    On-grid bars (e.g. 09:15, 09:20) are left untouched.
+    """
+    if interval_minutes <= 1 or df.empty:
+        return df
+
+    work = df.copy()
+    ts_col = pd.to_datetime(work["timestamp"])
+    if ts_col.dt.tz is None:
+        ts_col = ts_col.dt.tz_localize(IST_TZ)
+    else:
+        ts_col = ts_col.dt.tz_convert(IST_TZ)
+    work["timestamp"] = ts_col
+
+    session_open = ts_col.dt.normalize() + pd.Timedelta(hours=9, minutes=15)
+    delta_secs = (ts_col - session_open).dt.total_seconds()
+    mins_since_open = (delta_secs // 60).astype("int64")
+    secs_rem = (delta_secs % 60).astype("int64")
+
+    off_grid = (mins_since_open % interval_minutes != 0) | (secs_rem != 0)
+    if not off_grid.any():
+        return work
+
+    # Causal end-of-bar alignment: bar [ts, ts + N) is only known at ts + N
+    end_mins = mins_since_open + interval_minutes
+    # If there were sub-minute seconds, push past the minute boundary
+    end_mins = end_mins + (secs_rem > 0).astype("int64")
+    next_grid_mins = ((end_mins + interval_minutes - 1) // interval_minutes) * interval_minutes
+    aligned_ts = session_open + pd.to_timedelta(next_grid_mins, unit="m")
+
+    work.loc[off_grid, "timestamp"] = aligned_ts.loc[off_grid]
+    work = (
+        work.sort_values("timestamp", ascending=True)
+        .drop_duplicates(subset=["timestamp"], keep="last")
+        .reset_index(drop=True)
+    )
+    if filter_regular_session and not work.empty:
+        t = work["timestamp"].dt.time
+        mask = (t >= dt_time(9, 15, 0)) & (t <= dt_time(15, 29, 59))
+        work = work.loc[mask].reset_index(drop=True)
+    return work
 
 
 def infer_strike_step(strikes: Sequence[float]) -> float:
@@ -513,11 +568,21 @@ class UpstoxCandleFetcher:
             else:
                 raise
 
+        if not resampled_from_1m and interval in RESAMPLEABLE_V2_MINUTES:
+            df = align_offgrid_intraday_timestamps(
+                df,
+                RESAMPLEABLE_V2_MINUTES[interval],
+                filter_regular_session=filter_regular_session,
+            )
+
+        raw_tick = float(contract.tick_size)
+        norm_tick = raw_tick / 100.0 if raw_tick > 1.0 else raw_tick
+
         df["contract"] = contract.instrument_key
         df["trading_symbol"] = contract.trading_symbol
         df["expiry"] = pd.Timestamp(contract.expiry[:10])
         df["lot_size"] = int(contract.lot_size)
-        df["tick_size"] = float(contract.tick_size)
+        df["tick_size"] = norm_tick
         df["date"] = df["timestamp"].dt.tz_localize(None).dt.normalize()
         if is_option:
             df["strike_price"] = float(contract.strike_price) if contract.strike_price is not None else np.nan

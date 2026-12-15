@@ -688,16 +688,20 @@ class NSECostCalculator:
         slippage_multiplier: float = 1.0,
         round_stt_to_rupee: bool = True,
         slippage_model: SlippageModel | None = None,
+        brokerage_override: float | None = None,
     ) -> None:
         if slippage_multiplier < 0:
             raise ValueError("slippage_multiplier must be non-negative.")
         if default_slippage_bps < 0:
             raise ValueError("default_slippage_bps must be non-negative.")
+        if brokerage_override is not None and brokerage_override < 0:
+            raise ValueError("brokerage_override must be non-negative.")
         self.regime = regime
         self.default_slippage_bps = default_slippage_bps
         self.slippage_multiplier = slippage_multiplier
         self.round_stt_to_rupee = round_stt_to_rupee
         self.slippage_model = slippage_model
+        self.brokerage_override = brokerage_override
 
     def _rates(self, segment: Segment, as_of: pd.Timestamp | str | None) -> SegmentRates:
         if self.regime == CostRegime.DATED:
@@ -738,7 +742,9 @@ class NSECostCalculator:
         notional = float(price * quantity)
 
         # 1. Upstox brokerage
-        if rates.brokerage_pct is None:
+        if self.brokerage_override is not None:
+            brokerage = float(self.brokerage_override)
+        elif rates.brokerage_pct is None:
             brokerage = rates.brokerage_flat_cap
         else:
             brokerage = min(rates.brokerage_flat_cap, notional * rates.brokerage_pct)

@@ -100,6 +100,7 @@ class ClockGatedDataHandler:
         date_col: str = "date",
         timestamp_col: str = "timestamp",
         symbol_col: str = "symbol",
+        timeline_from_signal_only: bool = False,
     ) -> None:
         self.date_col = date_col
         self.timestamp_col = timestamp_col
@@ -149,10 +150,13 @@ class ClockGatedDataHandler:
         self._adv20_lookup: dict[tuple[pd.Timestamp, str], float] = self._compute_causal_adv20()
 
         # Unified sorted simulation clock calendar
-        all_ts: set[pd.Timestamp] = set(self._execution_df["_bar_ts"].unique())
-        all_ts.update(self._contracts_by_ts.keys())
-        if self._spot_df is not None:
-            all_ts.update(self._spot_df["_bar_ts"].unique())
+        if timeline_from_signal_only:
+            all_ts: set[pd.Timestamp] = set(self._signal_df["_bar_ts"].unique())
+        else:
+            all_ts = set(self._execution_df["_bar_ts"].unique())
+            all_ts.update(self._contracts_by_ts.keys())
+            if self._spot_df is not None:
+                all_ts.update(self._spot_df["_bar_ts"].unique())
         self._calendar: list[pd.Timestamp] = sorted(all_ts)
 
         self._current_ts: pd.Timestamp | None = None
@@ -480,6 +484,84 @@ class NSEMarginModel:
             return base_notional * self.option_short_margin_pct
         return abs(notional)
 
+    @staticmethod
+    def _can_hedge_expiry(
+        long_exp: pd.Timestamp | None, short_exp: pd.Timestamp | None
+    ) -> bool:
+        """Return True if a long option expiry can hedge a short option expiry."""
+        if long_exp is None or short_exp is None:
+            return long_exp is None and short_exp is None
+        return _normalize_naive_date(long_exp) >= _normalize_naive_date(short_exp)
+
+    @classmethod
+    def _pair_option_group(
+        cls,
+        group: list[Position],
+    ) -> tuple[dict[str, int], dict[str, int]]:
+        """Pair short options against long options (longest-dated first, long.expiry >= short.expiry).
+
+        Returns:
+            (matched_by_short_contract, remaining_long_by_contract)
+        """
+        longs = sorted(
+            (p for p in group if p.quantity > 0),
+            key=lambda p: (
+                p.expiry is not None,
+                _normalize_naive_date(p.expiry) if p.expiry is not None else pd.Timestamp.min,
+                p.contract,
+            ),
+            reverse=True,
+        )
+        shorts = sorted(
+            (p for p in group if p.quantity < 0),
+            key=lambda p: (
+                _normalize_naive_date(p.expiry) if p.expiry is not None else pd.Timestamp.max,
+                p.contract,
+            ),
+        )
+        remaining_long = {p.contract: p.quantity for p in longs}
+        matched_short: dict[str, int] = {}
+
+        for pos in shorts:
+            short_qty = abs(pos.quantity)
+            matched_qty = 0
+            for lp in longs:
+                avail = remaining_long[lp.contract]
+                if avail <= 0:
+                    continue
+                if cls._can_hedge_expiry(lp.expiry, pos.expiry):
+                    take = min(short_qty - matched_qty, avail)
+                    matched_qty += take
+                    remaining_long[lp.contract] -= take
+                    if matched_qty >= short_qty:
+                        break
+            matched_short[pos.contract] = matched_qty
+
+        return matched_short, remaining_long
+
+    def unmatched_long_hedge_qty(
+        self,
+        positions: dict[str, Position],
+        symbol: str,
+        expiry: pd.Timestamp | None,
+        option_type: OptionType | None,
+    ) -> int:
+        """Return unmatched long option quantity eligible to hedge a short at `expiry`."""
+        group = [
+            p
+            for p in positions.values()
+            if p.segment == Segment.OPTIONS
+            and p.symbol == symbol
+            and p.option_type == option_type
+        ]
+        _, remaining_long = self._pair_option_group(group)
+        pos_by_contract = {p.contract: p for p in group}
+        return sum(
+            qty
+            for c_key, qty in remaining_long.items()
+            if qty > 0 and self._can_hedge_expiry(pos_by_contract[c_key].expiry, expiry)
+        )
+
     def compute_portfolio_margins(
         self,
         positions: dict[str, Position],
@@ -487,31 +569,31 @@ class NSEMarginModel:
     ) -> dict[str, float]:
         """Compute per-contract margin blocked, crediting matched option spreads.
 
-        Pairs short options with long options sharing `(symbol, expiry, option_type)`
-        so vertical credit spreads and iron condors receive realistic SPAN relief.
+        Pairs short options with long options sharing `(symbol, option_type)` where
+        `long.expiry >= short.expiry` (longest-dated first), so vertical, calendar,
+        and diagonal spreads receive realistic SPAN relief without double-counting.
         """
         margins: dict[str, float] = {}
-        opt_groups: dict[tuple[str, pd.Timestamp | None, OptionType | None], list[Position]] = {}
+        opt_groups: dict[tuple[str, OptionType | None], list[Position]] = {}
 
         for c_key, pos in positions.items():
             if pos.segment == Segment.OPTIONS:
-                opt_groups.setdefault((pos.symbol, pos.expiry, pos.option_type), []).append(pos)
+                opt_groups.setdefault((pos.symbol, pos.option_type), []).append(pos)
             else:
                 margins[c_key] = self.required_margin_single(
                     pos.segment, pos.gross_notional, quantity=pos.quantity
                 )
 
-        for (sym, _exp, _otype), group in opt_groups.items():
+        for (sym, _otype), group in opt_groups.items():
             spot = spot_by_symbol.get(sym)
-            long_qty_pool = sum(p.quantity for p in group if p.quantity > 0)
+            matched_short, _ = self._pair_option_group(group)
 
             for pos in group:
                 if pos.quantity >= 0:
                     margins[pos.contract] = 0.0
                     continue
                 short_qty = abs(pos.quantity)
-                matched_qty = min(short_qty, long_qty_pool)
-                long_qty_pool -= matched_qty
+                matched_qty = matched_short.get(pos.contract, 0)
                 naked_qty = short_qty - matched_qty
 
                 ref_px = (
@@ -601,6 +683,7 @@ class OrderIntent:
     protective_order: ProtectiveOrder | None = None
     reason: str = "rebalance"
     execution_style: ExecutionStyle | None = None
+    atomic_group: str | None = None
 
 
 @dataclass(frozen=True)
@@ -780,10 +863,13 @@ class PortfolioState:
             try:
                 close_px = data_handler.get_contract_price(c_key, "close")
             except KeyError:
-                try:
-                    close_px = data_handler.get_execution_price(pos.symbol, "close")
-                except KeyError:
+                if pos.segment == Segment.OPTIONS:
                     close_px = pos.last_mark_price
+                else:
+                    try:
+                        close_px = data_handler.get_execution_price(pos.symbol, "close")
+                    except KeyError:
+                        close_px = pos.last_mark_price
 
             delta = (close_px - pos.last_mark_price) * pos.quantity
             daily_gross_pnl += delta
@@ -1059,6 +1145,8 @@ class BacktestResult:
     reconciliation: dict[str, float]
     deferred_circuit_orders: int = 0
     adv_capped_orders: int = 0
+    expiry_square_off_fallbacks: int = 0
+    stats_counters: dict[str, int] = field(default_factory=dict)
 
     def summary_metrics(self, risk_free_rate: float = 0.065) -> dict[str, float]:
         # Compute daily end-of-day equity curve for standard annualized Sharpe/CAGR
@@ -1200,7 +1288,11 @@ class EventDrivenEngine(BaseBacktestEngine):
         equity_rows: list[dict[str, Any]] = []
 
         prev_accrual_date: pd.Timestamp | None = None
-        stats_counters = {"deferred_circuit": 0, "adv_capped": 0}
+        stats_counters = {
+            "deferred_circuit": 0,
+            "adv_capped": 0,
+            "expiry_square_off_fallbacks": 0,
+        }
 
         for ts in timestamps:
             bar_date = ts.normalize()
@@ -1313,6 +1405,7 @@ class EventDrivenEngine(BaseBacktestEngine):
                 portfolio=portfolio,
                 ledger=ledger,
                 strategy=strategy,
+                stats_counters=stats_counters,
             )
 
             # 2c. Mark remaining positions to close
@@ -1386,6 +1479,8 @@ class EventDrivenEngine(BaseBacktestEngine):
             reconciliation=reconciliation,
             deferred_circuit_orders=stats_counters["deferred_circuit"],
             adv_capped_orders=stats_counters["adv_capped"],
+            expiry_square_off_fallbacks=stats_counters["expiry_square_off_fallbacks"],
+            stats_counters=dict(stats_counters),
         )
 
     def _evaluate_protective_orders(
@@ -1396,6 +1491,7 @@ class EventDrivenEngine(BaseBacktestEngine):
         portfolio: PortfolioState,
         ledger: TradeLedger,
         strategy: Strategy,
+        stats_counters: dict[str, int] | None = None,
     ) -> None:
         """Check Stop-Loss, Take-Profit, and Trailing-Stop against current bar OHLC."""
         for c_key in list(portfolio.protective_orders.keys()):
@@ -1532,6 +1628,7 @@ class EventDrivenEngine(BaseBacktestEngine):
         portfolio: PortfolioState,
         ledger: TradeLedger,
         strategy: Strategy,
+        stats_counters: dict[str, int] | None = None,
     ) -> None:
         """Execute square-off or expiry settlement for options reaching expiry date."""
         for c_key in list(portfolio.positions.keys()):
@@ -1557,6 +1654,10 @@ class EventDrivenEngine(BaseBacktestEngine):
                     px = data_handler.get_contract_price(c_key, "close")
                 except KeyError:
                     px = pos.last_mark_price
+                    if stats_counters is not None:
+                        stats_counters["expiry_square_off_fallbacks"] = (
+                            stats_counters.get("expiry_square_off_fallbacks", 0) + 1
+                        )
                 spot_px = data_handler.get_spot_price(pos.symbol, "close")
                 close_side = Side.SELL if pos.quantity > 0 else Side.BUY
                 self._apply_trade(
@@ -1655,6 +1756,7 @@ class EventDrivenEngine(BaseBacktestEngine):
         portfolio: PortfolioState,
         ledger: TradeLedger,
         strategy: Strategy,
+        stats_counters: dict[str, int] | None = None,
     ) -> None:
         pos = portfolio.positions[old_contract_key]
         direction = 1 if pos.quantity > 0 else -1
@@ -1708,6 +1810,200 @@ class EventDrivenEngine(BaseBacktestEngine):
             cost_calc=strategy.cost_calculator,
         )
 
+    def _validate_atomic_groups(
+        self,
+        *,
+        ordered_intents: list[OrderIntent],
+        fill_ts: pd.Timestamp,
+        nav_at_open: float,
+        data_handler: ClockGatedDataHandler,
+        portfolio: PortfolioState,
+        strategy: Strategy,
+    ) -> tuple[set[str], set[str]]:
+        """Pre-validate multi-leg atomic_group orders for all-or-nothing execution.
+
+        Validates fill-time bar availability (`raw_open > 0`) for every leg and
+        post-basket margin utilization (including estimated entry friction).
+        """
+        groups: dict[str, list[OrderIntent]] = {}
+        for intent in ordered_intents:
+            if intent.atomic_group is not None:
+                groups.setdefault(intent.atomic_group, []).append(intent)
+
+        if not groups:
+            return set(), set()
+
+        validated: set[str] = set()
+        rejected: set[str] = set()
+
+        running_positions: dict[str, Position] = {
+            k: replace(v) for k, v in portfolio.positions.items()
+        }
+        running_equity = float(portfolio.total_equity)
+        spot_map: dict[str, float] = {}
+        for pos in running_positions.values():
+            if pos.symbol not in spot_map:
+                sp = data_handler.get_spot_price(pos.symbol, "open")
+                if sp is not None:
+                    spot_map[pos.symbol] = sp
+
+        for group_id, group_intents in groups.items():
+            sim_positions: dict[str, Position] = {
+                k: replace(v) for k, v in running_positions.items()
+            }
+            est_friction = 0.0
+            valid = True
+
+            for intent in group_intents:
+                sym = intent.symbol
+                try:
+                    if intent.explicit_contract is not None:
+                        raw_open = data_handler.get_contract_price(intent.explicit_contract, "open")
+                        meta = data_handler.get_active_contract_meta(sym, intent.explicit_contract)
+                    else:
+                        raw_open = data_handler.get_execution_price(sym, "open")
+                        meta = data_handler.get_active_contract_meta(sym)
+                except KeyError:
+                    valid = False
+                    break
+
+                if not np.isfinite(raw_open) or raw_open <= 0:
+                    valid = False
+                    break
+
+                contract = intent.explicit_contract or meta["contract"]
+                lot_size = int(intent.explicit_lot_size or meta["lot_size"])
+                tick_size = float(meta.get("tick_size", 0.05))
+                expiry = intent.expiry if intent.expiry is not None else meta.get("expiry")
+                strike = intent.strike_price if intent.strike_price is not None else meta.get("strike_price")
+                otype = intent.option_type if intent.option_type is not None else meta.get("option_type")
+
+                if (
+                    strategy.defer_circuit_locked_fills
+                    and intent.segment in (Segment.EQ_DELIVERY, Segment.EQ_INTRADAY)
+                    and data_handler.is_bar_circuit_locked(contract)
+                ):
+                    valid = False
+                    break
+
+                current_qty = sim_positions[contract].quantity if contract in sim_positions else 0
+                if intent.target_weight is not None:
+                    target_notional = nav_at_open * intent.target_weight
+                    if intent.segment in (Segment.FUTURES, Segment.OPTIONS):
+                        lots = int(np.floor(abs(target_notional) / (raw_open * lot_size)))
+                        target_qty = lots * lot_size * (1 if target_notional >= 0 else -1)
+                    else:
+                        shares = int(np.floor(abs(target_notional) / raw_open))
+                        target_qty = shares * (1 if target_notional >= 0 else -1)
+                    delta_qty = target_qty - current_qty
+                elif intent.explicit_quantity is not None and intent.explicit_side is not None:
+                    delta_qty = (
+                        intent.explicit_quantity
+                        if intent.explicit_side == Side.BUY
+                        else -intent.explicit_quantity
+                    )
+                else:
+                    valid = False
+                    break
+
+                if delta_qty == 0:
+                    valid = False
+                    break
+
+                side = Side.BUY if delta_qty > 0 else Side.SELL
+                qty = abs(delta_qty)
+
+                if strategy.max_adv_participation is not None and strategy.max_adv_participation > 0:
+                    adv20 = data_handler.get_causal_adv20(contract)
+                    if adv20 is not None and adv20 > 0:
+                        max_notional = adv20 * strategy.max_adv_participation
+                        max_qty_adv = int(np.floor(max_notional / raw_open))
+                        if lot_size > 1:
+                            max_qty_adv = (max_qty_adv // lot_size) * lot_size
+                        if qty > max_qty_adv:
+                            qty = max_qty_adv
+                            if qty <= 0:
+                                valid = False
+                                break
+
+                if sym not in spot_map:
+                    sp = data_handler.get_spot_price(sym, "open")
+                    if sp is not None:
+                        spot_map[sym] = sp
+                spot_px = spot_map.get(sym)
+
+                bar_vol = None
+                crow = data_handler.get_contract_row(contract)
+                if crow is not None and "volume" in crow:
+                    try:
+                        bar_vol = float(crow["volume"])
+                    except Exception:
+                        bar_vol = None
+
+                cost = strategy.cost_calculator.calculate_leg(
+                    segment=intent.segment,
+                    side=side,
+                    price=raw_open,
+                    quantity=qty,
+                    as_of=fill_ts,
+                    timestamp=fill_ts,
+                    bar_volume=bar_vol,
+                    execution_style=intent.execution_style,
+                    apply_dp_charge=False,
+                    tick_size=tick_size,
+                    spot_price=spot_px,
+                    strike_price=strike,
+                    option_type=otype,
+                )
+                est_friction += cost.total_cost
+
+                signed_delta = qty if side == Side.BUY else -qty
+                new_qty = current_qty + signed_delta
+                if new_qty == 0:
+                    sim_positions.pop(contract, None)
+                elif contract in sim_positions:
+                    sim_positions[contract].quantity = new_qty
+                    sim_positions[contract].last_mark_price = raw_open
+                else:
+                    sim_positions[contract] = Position(
+                        symbol=sym,
+                        contract=contract,
+                        segment=intent.segment,
+                        quantity=new_qty,
+                        lot_size=lot_size,
+                        avg_entry_price=raw_open,
+                        last_mark_price=raw_open,
+                        expiry=expiry,
+                        strike_price=strike,
+                        option_type=otype,
+                        tick_size=tick_size,
+                        is_stock_option=intent.is_stock_option,
+                    )
+
+            if not valid:
+                rejected.add(group_id)
+                continue
+
+            cur_margins = strategy.margin_model.compute_portfolio_margins(
+                running_positions, spot_map
+            )
+            post_margins = strategy.margin_model.compute_portfolio_margins(
+                sim_positions, spot_map
+            )
+            cur_total_margin = sum(cur_margins.values())
+            post_total_margin = sum(post_margins.values())
+            post_equity = running_equity - est_friction
+            max_margin = post_equity * strategy.margin_model.max_margin_utilization
+
+            if post_total_margin > max_margin and post_total_margin > cur_total_margin:
+                rejected.add(group_id)
+            else:
+                validated.add(group_id)
+                running_positions = sim_positions
+                running_equity = post_equity
+
+        return validated, rejected
+
     def _execute_pending_orders(
         self,
         *,
@@ -1751,7 +2047,19 @@ class EventDrivenEngine(BaseBacktestEngine):
         nav_at_open = portfolio.total_equity
         deferred: list[OrderIntent] = []
 
+        # Pre-flight validation for atomic multi-leg groups (all-or-nothing)
+        validated_atomic_groups, rejected_atomic_groups = self._validate_atomic_groups(
+            ordered_intents=ordered_intents,
+            fill_ts=fill_ts,
+            nav_at_open=nav_at_open,
+            data_handler=data_handler,
+            portfolio=portfolio,
+            strategy=strategy,
+        )
+
         for intent in ordered_intents:
+            if intent.atomic_group is not None and intent.atomic_group in rejected_atomic_groups:
+                continue
             sym = intent.symbol
             try:
                 if intent.explicit_contract is not None:
@@ -1824,35 +2132,60 @@ class EventDrivenEngine(BaseBacktestEngine):
                             continue
 
             # Margin Utilization Guard on expanding Futures or Short Options
+            # (Skipped for already-validated atomic_group legs whose basket margin was pre-checked.)
             portfolio.recompute_margins(data_handler, "open")
             spot_px = data_handler.get_spot_price(sym, "open")
 
             signed_try = qty if side == Side.BUY else -qty
             is_expanding = abs(current_qty + signed_try) > abs(current_qty)
-            if is_expanding and (
-                intent.segment == Segment.FUTURES
-                or (intent.segment == Segment.OPTIONS and (current_qty + signed_try) < 0)
+            if (
+                intent.atomic_group not in validated_atomic_groups
+                and is_expanding
+                and (
+                    intent.segment == Segment.FUTURES
+                    or (intent.segment == Segment.OPTIONS and (current_qty + signed_try) < 0)
+                )
             ):
                 max_margin = portfolio.total_equity * strategy.margin_model.max_margin_utilization
                 avail_margin = max(0.0, max_margin - portfolio.total_margin_blocked)
+                add_qty_needed = abs(current_qty + signed_try) - abs(current_qty)
                 if intent.segment == Segment.FUTURES:
                     margin_per_lot = raw_open * lot_size * strategy.margin_model.futures_margin_pct
+                    max_add_lots = int(np.floor(avail_margin / margin_per_lot)) if margin_per_lot > 0 else 0
                 else:
                     ref_spot = float(spot_px or strike or raw_open)
-                    # Check if a matching long wing exists for hedged margin credit
-                    has_hedge = any(
-                        p.segment == Segment.OPTIONS
-                        and p.symbol == sym
-                        and p.expiry == expiry
-                        and p.option_type == otype
-                        and p.quantity > 0
-                        for p in portfolio.positions.values()
+                    unmatched_long = strategy.margin_model.unmatched_long_hedge_qty(
+                        portfolio.positions, sym, expiry, otype
                     )
-                    mult = (1.0 - strategy.margin_model.hedged_spread_margin_credit) if has_hedge else 1.0
-                    margin_per_lot = ref_spot * lot_size * strategy.margin_model.option_short_margin_pct * mult
+                    hedged_lots_avail = unmatched_long // max(1, lot_size)
+                    hedged_lot_margin = (
+                        ref_spot
+                        * lot_size
+                        * strategy.margin_model.option_short_margin_pct
+                        * (1.0 - strategy.margin_model.hedged_spread_margin_credit)
+                    )
+                    naked_lot_margin = (
+                        ref_spot * lot_size * strategy.margin_model.option_short_margin_pct
+                    )
+                    if hedged_lots_avail > 0 and hedged_lot_margin > 0:
+                        affordable_hedged = min(
+                            hedged_lots_avail, int(np.floor(avail_margin / hedged_lot_margin))
+                        )
+                        rem_margin = max(0.0, avail_margin - affordable_hedged * hedged_lot_margin)
+                    else:
+                        affordable_hedged = 0
+                        rem_margin = avail_margin
 
-                max_add_lots = int(np.floor(avail_margin / margin_per_lot)) if margin_per_lot > 0 else 0
-                add_qty_needed = abs(current_qty + signed_try) - abs(current_qty)
+                    if affordable_hedged < hedged_lots_avail:
+                        max_add_lots = affordable_hedged
+                    else:
+                        affordable_naked = (
+                            int(np.floor(rem_margin / naked_lot_margin))
+                            if naked_lot_margin > 0
+                            else 0
+                        )
+                        max_add_lots = affordable_hedged + affordable_naked
+
                 allowed_add_qty = min(add_qty_needed, max_add_lots * lot_size)
                 qty = (qty - add_qty_needed) + allowed_add_qty
                 if qty <= 0:
