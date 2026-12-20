@@ -47,9 +47,15 @@ def test_clock_gated_data_handler_blocks_future_ohlc_and_backward_clock():
         with pytest.raises(LookaheadAccessError):
             dh.get_execution_price("RELIANCE", forbidden)
     assert dh.get_signal_history("RELIANCE")["date"].max() < dates[5]
+    open_row = dh.get_contract_row("RELIANCE")
+    assert open_row is not None and open_row["open"] == 1300.0
+    for forbidden in ("high", "low", "close", "volume", "open_interest"):
+        assert forbidden not in open_row.index
 
     # Moving clock backward must raise LookaheadAccessError
     dh.set_clock(dates[5], "close")
+    close_row = dh.get_contract_row("RELIANCE")
+    assert close_row is not None and close_row["close"] == 1310.0 and close_row["volume"] == 500_000
     with pytest.raises(LookaheadAccessError):
         dh.set_clock(dates[5], "open")
     with pytest.raises(LookaheadAccessError):

@@ -328,7 +328,16 @@ class ClockGatedDataHandler:
         return float(row[field])
 
     def get_contract_row(self, contract: str) -> pd.Series | None:
-        return self._contracts_lookup.get((self.current_timestamp, contract))
+        """Return contract bar at current clock (drops H/L/C/volume/OI during 'open' phase)."""
+        row = self._contracts_lookup.get((self.current_timestamp, contract))
+        if row is None:
+            return None
+        if self._phase == "open":
+            return row.drop(
+                labels=["high", "low", "close", "volume", "open_interest"],
+                errors="ignore",
+            )
+        return row
 
     def get_contract_price(
         self,
@@ -417,7 +426,12 @@ class ClockGatedDataHandler:
         return self._adv20_lookup.get((self.current_date, contract))
 
     def is_bar_circuit_locked(self, contract: str) -> bool:
-        """Engine-internal check: detect locked upper/lower circuit bars (O==H==L==C, vol<=0)."""
+        """Engine-internal heuristic: detect locked upper/lower circuit bars (O==H==L==C, vol<=0).
+
+        Note: Reads full-bar OHLCV even during 'open' phase as a conservative proxy for
+        all-day locked circuits where no realistic fill can occur; strategies cannot call
+        this through the public `get_contract_row()` API.
+        """
         row = self._contracts_lookup.get((self.current_timestamp, contract))
         if row is None:
             return True
