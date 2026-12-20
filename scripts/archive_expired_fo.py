@@ -1,7 +1,9 @@
 """Idempotent Cron/Container CLI to Archive Expiring NSE F&O Data from Upstox.
 
 Implements Milestone 4.2 archival hygiene:
-Upstox's V2 Expired Instruments API retains roughly 6 months of rolling history.
+Upstox's V2 Expired Instruments API is documented as retaining ~6 months of rolling
+history (though empirically check `/v2/expired-instruments/expiries` — live depth can
+reach ~2 years, with occasional empty or dirty older strikes).
 Running this script on a weekly or monthly schedule (e.g., Sunday morning IST)
 continuously archives expired NSE futures, ATM-band options, underlying spot
 bars, and exchange holidays into partitioned local Parquet before contracts age
@@ -416,7 +418,7 @@ class ExpiredFOArchiver:
 
 def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        description="Idempotent NSE expired F&O Parquet archiver (beats Upstox's 6-month rolling cap)."
+        description="Idempotent NSE expired F&O Parquet archiver (beats Upstox's rolling expired window: doc ~6m / live up to ~2y)."
     )
     p.add_argument("--config", type=str, default=None, help="Optional JSON ArchiveConfig path")
     p.add_argument("--data-root", type=str, default="data/raw", help="Root folder for Parquet cache")

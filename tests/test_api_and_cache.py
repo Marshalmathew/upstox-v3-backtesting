@@ -212,8 +212,72 @@ def test_atm_band_filtering_and_udapi1020_resampling_fallback(tmp_path: Path, mo
     )
     assert sum2["contracts_loaded_from_cache"] == 4
     assert sum2["contracts_fetched_from_api"] == 6
+    assert sum2["skipped_dirty_contracts"] == []
     assert sum2["complete"] is True
     assert len(df2) == 10 * 2
+
+
+def test_fetch_expired_option_chain_skips_dirty_contracts(tmp_path: Path):
+    good = ExpiredContractMeta(
+        "NSE_INDEX|Nifty 50", "NSE_FO|GOOD|2026-04-23", "NIFTY24000CE",
+        "2026-04-23", 75, 0.05, "CE", 24000.0,
+    )
+    dirty = ExpiredContractMeta(
+        "NSE_INDEX|Nifty 50", "NSE_FO|DIRTY|2026-04-23", "NIFTY24000PE",
+        "2026-04-23", 75, 0.05, "PE", 24000.0,
+    )
+
+    class MockClient:
+        def get_json(self, path, params=None):
+            if "/v3/historical-candle/" in path:
+                return {
+                    "status": "success",
+                    "data": {"candles": [["2026-04-22T00:00:00+05:30", 24000, 24050, 23950, 24010, 1000, 0]]},
+                }
+            if "/v2/expired-instruments/historical-candle/" in path:
+                if "DIRTY" in path:
+                    return {
+                        "status": "success",
+                        "data": {"candles": [["2026-04-22T00:00:00+05:30", 100.0, 105.0, 95.0, 102.0, -5, 1000]]},
+                    }
+                return {
+                    "status": "success",
+                    "data": {"candles": [["2026-04-22T00:00:00+05:30", 100.0, 105.0, 95.0, 102.0, 50, 1000]]},
+                }
+            raise AssertionError(f"Unexpected path {path}")
+
+    class MockResolver:
+        def get_expired_expiries(self, u, *, from_date=None, to_date=None):
+            return ["2026-04-23"]
+
+        def get_expired_contracts(self, u, exp, *, contract_type="option"):
+            return [good, dirty]
+
+    fetcher = UpstoxCandleFetcher(client=MockClient(), data_root=tmp_path)
+    df, summary = fetcher.fetch_expired_option_chain(
+        MockResolver(),
+        "NSE_INDEX|Nifty 50",
+        from_date="2026-04-20",
+        to_date="2026-04-25",
+        interval="day",
+        strikes_each_side=1,
+    )
+    assert len(df) == 1
+    assert df["trading_symbol"].iloc[0] == "NIFTY24000CE"
+    assert len(summary["skipped_dirty_contracts"]) == 1
+    assert summary["skipped_dirty_contracts"][0]["trading_symbol"] == "NIFTY24000PE"
+    assert "negative volume" in summary["skipped_dirty_contracts"][0]["reason"]
+
+    with pytest.raises(ValueError, match="negative volume"):
+        fetcher.fetch_expired_option_chain(
+            MockResolver(),
+            "NSE_INDEX|Nifty 50",
+            from_date="2026-04-20",
+            to_date="2026-04-25",
+            interval="day",
+            strikes_each_side=1,
+            skip_dirty_contracts=False,
+        )
 
 
 def test_nse_calendar_holidays_rolls_and_upstox_sync(tmp_path: Path):

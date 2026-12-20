@@ -55,10 +55,11 @@ F&O contracts (`NSE_FO`).
 Requires an **Upstox Plus** subscription (returns `UDAPI1149` otherwise).
 Active V3 endpoints do **not** serve expired derivatives.
 
-- **~6-Month Rolling Lookback Ceiling:** `/v2/expired-instruments/expiries`
-  retains weekly and monthly expiries for roughly **6 months**. Run
-  `scripts/archive_expired_fo.py` on a weekly cron schedule to accumulate
-  multi-year local Parquet history before contracts roll off Upstox's servers.
+- **Rolling Lookback Ceiling:** Documented as ~6 months, but empirically check
+  `/v2/expired-instruments/expiries` — live depth can reach ~2 years, with
+  occasional empty or dirty older strikes. Run `scripts/archive_expired_fo.py`
+  on a weekly cron schedule to accumulate multi-year local Parquet history
+  before contracts roll off Upstox's servers.
 
 ### 3-Step Resolution & Fetch Sequence
 1. **List expired expiries:**
@@ -67,11 +68,31 @@ Active V3 endpoints do **not** serve expired derivatives.
    - Futures: `GET /v2/expired-instruments/future/contract?instrument_key={underlying_key}&expiry_date={YYYY-MM-DD}`
    - Options: `GET /v2/expired-instruments/option/contract?instrument_key={underlying_key}&expiry_date={YYYY-MM-DD}`
    - Extract `instrument_key` (e.g., `NSE_FO|73507|24-04-2025`), `lot_size`, `tick_size`, `expiry`, `strike_price`, `instrument_type`.
+   - **Per-Contract `lot_size` Resolution:** Always read `lot_size` from each contract's metadata/row instead of hardcoding a static value — NSE revises lot sizes over time (for example, `KALYANKJIL` changed twice over 2 years: `775 → 1,175 → 1,350`).
 3. **Fetch expired historical OHLCV candles:**
    `GET /v2/expired-instruments/historical-candle/{expired_instrument_key}/{interval}/{to_date}/{from_date}`
    - Supported V2 intervals in `fetch_candles.py`: `1minute`, `3minute`, `5minute`, `15minute`, `30minute`, `day`, `week`, `month`.
    - **Automatic `UDAPI1020` Fallback:** If Upstox rejects `3minute`/`5minute`/`15minute`/`30minute` with `UDAPI1020`, `fetch_v2_expired_contract()` automatically fetches `1minute` candles and resamples locally via `resample_ist_candles()` anchored strictly to `09:15 IST`.
-   - For multi-month option backtests, always use `fetch_expired_option_chain()` to pull **spot-anchored `ATM ± N` strike bands** with `max_contracts_this_run` quota budgeting and resumable checkpoints.
+   - For multi-month option backtests, always use `fetch_expired_option_chain()` to pull **spot-anchored `ATM ± N` strike bands** with `max_contracts_this_run` quota budgeting, resumable checkpoints, and `skip_dirty_contracts=True` (records bad historical contracts in `fetch_summary["skipped_dirty_contracts"]`).
+
+### Public API Cheat Sheet
+
+```python
+# resolve_contracts.py
+resolver.get_expired_contracts(underlying_key, expiry_date, *, contract_type="option")  # not kind=
+# ExpiredContractMeta fields: underlying_key, instrument_key, trading_symbol,
+#   expiry, lot_size, tick_size, instrument_type (not .option_type), strike_price
+
+# fetch_candles.py
+fetcher.fetch_v2_expired_contract(underlying_key, contract, *, from_date, to_date=None, interval="day")
+df, summary = fetcher.fetch_expired_option_chain(
+    resolver, underlying_key, *, from_date, to_date,
+    interval="5minute", strikes_each_side=10, skip_dirty_contracts=True,
+)  # summary["skipped_dirty_contracts"] lists any OHLC-integrity failures skipped
+
+# option_greeks.py
+iv = option_greeks.implied_vol(price, f, k, t, r, is_call)  # float; NaN if invalid
+```
 
 ### Key V2 Expired Error Codes
 - `UDAPI1020`: Invalid `interval` (check V2 vs V3 syntax; triggers automatic 1m resampling fallback).

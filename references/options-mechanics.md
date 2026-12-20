@@ -9,11 +9,11 @@ Implemented across `scripts/fetch_candles.py`, `scripts/nse_costs_and_rolls.py`,
 All expired option endpoints require an **Upstox Plus** subscription (`UDAPI1149`
 otherwise) and share standard `50/s`, `500/min`, `2,000/30 min` rate budgets.
 
-- **~6-Month Rolling Lookback Ceiling:**
-  `/v2/expired-instruments/expiries` retains weekly and monthly expiries for
-  roughly **6 months**. Run `scripts/archive_expired_fo.py` weekly (e.g., Sunday
-  04:30 IST via cron) to accumulate multi-year local Parquet history before
-  contracts age out.
+- **Rolling Lookback Ceiling (doc ~6m / live up to ~2y):**
+  Documented as ~6 months, but empirically check `/v2/expired-instruments/expiries`
+  — live depth can reach ~2 years, with occasional empty or dirty older strikes.
+  Run `scripts/archive_expired_fo.py` weekly (e.g., Sunday 04:30 IST via cron) to
+  accumulate multi-year local Parquet history before contracts age out.
 - **Intraday Intervals & `UDAPI1020` Resampling Fallback:**
   `fetch_candles.py` supports `1minute`, `3minute`, `5minute`, `15minute`,
   `30minute`, and `day`. If Upstox returns `UDAPI1020` on `3minute`/`5minute`/

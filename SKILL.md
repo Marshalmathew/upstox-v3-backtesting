@@ -21,7 +21,7 @@ cash equities, ETFs, linear futures, and multi-leg options using Upstox APIs.
 Load only the reference file needed for the current task:
 - **API ingestion, chunking, auth, rate limits, expired F&O, holidays & calibration:** `references/upstox-v3-api.md`
 - **2026 cash/futures costs, slippage models, continuous futures rolls:** `references/nse-costs-and-rolls.md`
-- **Expired options, 6-month cap, 0.15% STT, hedged margins & expiry settlement:** `references/options-mechanics.md`
+- **Expired options, rolling cap (doc ~6m / live up to ~2y), 0.15% STT, hedged margins & expiry settlement:** `references/options-mechanics.md`
 - **GS Quant-inspired engine, intraday/daily clock-gating, triggers & ledger:** `references/engine-architecture.md`
 - **Phase A/B/C causality audits, Rank IC, walk-forward, DSR & tearsheets:** `references/validation-audit.md`
 - **Plain-English terms and a step-by-step learning path (beginners):** `references/glossary.md`, `references/learning-path.md`
@@ -37,7 +37,7 @@ Use when the user says they are starting out, asks "what does X mean", or has no
 - Always show the **benchmark** line (did it beat buy-and-hold?) and the **trial count** before any Sharpe.
 - Log every variant with `TrialRegistry`; tell the user that trying many variants lowers how much to trust the best one.
 - End with `plain_english_summary()` and the reporting template. Point to `references/learning-path.md` for next steps.
-- Steer away from options and futures until a cash-equity test has been done end to end, and say why: Upstox expired option history is about six months.
+- Steer away from options and futures until a cash-equity test has been done end to end, and say why: Upstox expired option history is documented as ~6 months (though live depth can reach ~2 years — check `/v2/expired-instruments/expiries` empirically, and expect occasional empty or dirty older strikes).
 
 ## Stage 0 — Ambiguity Interview (MCQ / MSQ Gate)
 
@@ -54,7 +54,9 @@ run a brief structured interview:
      (daily vs. intraday), and tradable direction—explicitly surfacing exchange/API
      constraints and capital/lot-size feasibility (e.g., NSE cash/ETFs are long/flat
      only with 2000+ V3 daily history; overnight shorts require futures/options under
-     Upstox V2's ~6-month rolling cap unless archived locally; cross-exchange clocks
+     Upstox V2's rolling cap (documented as ~6 months, but empirically check
+     `/v2/expired-instruments/expiries` — live depth can reach ~2 years, with
+     occasional empty or dirty older strikes) unless archived locally; cross-exchange clocks
      like MCX 23:30 IST vs. NSE 15:30 IST must align causally).
   3. **Signal Trigger & Holding Rule (MCQ):** Concrete threshold/lookback and
      holding window vs. small parameter grid (with DSR haircut).
@@ -89,7 +91,7 @@ Install once in editable mode (`pip install -e ".[dev]"`) via `pyproject.toml`:
 - `scripts/verify_real_data.py` — One-command real-data check (OHLC integrity, NSE calendar gaps, history depth, corporate-action jumps, bhavcopy reconciliation). Walkthrough: `references/real-data-runbook.md`.
 - `scripts/nse_calendar.py` — 2016–2026 NSE holiday/Muhurat calendar with live `/v2/market/holidays` sync and exact `T-N` roll math.
 - `scripts/calibrate_broker.py` — Live drift check against `/v2/charges/brokerage` and `/v2/charges/margin`.
-- `scripts/archive_expired_fo.py` — Idempotent, lock-guarded cron/container CLI to archive expiring F&O data before Upstox's ~6-month window drops it.
+- `scripts/archive_expired_fo.py` — Idempotent, lock-guarded cron/container CLI to archive expiring F&O data before Upstox's rolling window drops it (documented ~6 months, empirically up to ~2 years).
 - `templates/` — Runnable `--demo` & live cookbooks: `quickstart_trend_filter.py` (start here), `nse_equity_momentum.py`, `nse_futures_trend.py`, `nse_options_iron_condor.py`, `nse_cross_asset_gold_equity.py`. `--demo` runs on **synthetic data** (pipeline/accounting wiring only; its metrics are not evidence of any edge) and works straight from a checkout without installing.
 - `tests/` — Offline `pytest` suite (run `pytest`): accounting invariants, causality gates, API contracts, dated cost schedules, and `test_engine_golden.py` (engine results checked to the rupee against independent hand calculations).
 - `evals/` — Prompts with expected behaviours (`evals.json`) plus `check_evals.py`; use them to regression-test this skill's triggering and behaviour after edits.
@@ -101,7 +103,7 @@ Install once in editable mode (`pip install -e ".[dev]"`) via `pyproject.toml`:
 | Factor research / `±20%` plateau sweep | Cached Parquet | `ScreeningEngine` | Fast fractional weights, flat bps friction |
 | NSE cash equity / ETF swing & cross-asset | V3 Historical (`fetch_candles.py`) | `EventDrivenEngine` | Integer shares, 2026 delivery STT + DP, circuit deferral, `<=1% ADV_20` cap, long/flat cash accrual |
 | NSE index or stock futures trend / carry | V3 + V2 Expired (`fetch_candles.py`) | `EventDrivenEngine` | Forward ratio signal series, raw `T-3`/OI roll legs, `0.05%` STT, collateral yield |
-| Multi-month NSE options (straddles/ICs) | V2 Expired ATM band (`fetch_expired_option_chain`) | `EventDrivenEngine` | 6m API cap, contract-keyed legs, `0.15%` sell/exercise STT, tick-floored slippage, hedged margin, expiry settlement |
+| Multi-month NSE options (straddles/ICs) | V2 Expired ATM band (`fetch_expired_option_chain`) | `EventDrivenEngine` | Doc ~6m / live up to ~2y API depth, per-contract `lot_size` & contract-keyed legs, `0.15%` sell/exercise STT, tick-floored slippage, hedged margin, expiry settlement |
 
 ## Non-Negotiable Invariants
 
@@ -112,7 +114,7 @@ Install once in editable mode (`pip install -e ".[dev]"`) via `pyproject.toml`:
 5. **Dual-Series Futures Discipline:** Compute signals on **forward ratio-adjusted continuous futures** (`anchor="forward"`, bit-for-bit causal under prefix truncation); compute P&L, margin, integer lots, and explicit `roll_exit`/`roll_entry` legs on **raw contract prices**.
 6. **Zero-Lookahead by Construction + Audit:** Route all reads through `ClockGatedDataHandler` (`open` blocks `high`/`low`/`close` and current-bar signal history), fill day-`t` close signals no earlier than next-bar open, and pass `audit_causality.py`'s prefix-truncation test (`atol=1e-12`) before accepting any metrics.
 7. **Post-April 2026 Cost & Accounting Realism:** Use `CostRegime.CURRENT_2026` (`0.05%` futures sell STT, `0.15%` options sell/exercise STT, March 2026 NSE txn charges) as the default for forward live-viability tests, and `CostRegime.DATED` with per-trade `as_of` dates for multi-year historical attribution (inspect `dated_rate_provenance()` for low-confidence pre-2023 inputs). Always add segment-appropriate slippage and assert `abs(reconciliation_gap_inr) < 1e-6` on every `EventDrivenEngine` run.
-8. **Survivorship & History Disclosure:** Emit an explicit survivorship warning when backtesting contemporary Upstox equity lists without point-in-time membership, and disclose the ~6-month API ceiling on unarchived expired F&O.
+8. **Survivorship & History Disclosure:** Emit an explicit survivorship warning when backtesting contemporary Upstox equity lists without point-in-time membership, and disclose expired F&O depth accurately (documented as ~6 months, but empirically check `/v2/expired-instruments/expiries` — live depth can reach ~2 years, with occasional empty or dirty older strikes). Also keep per-contract `lot_size` resolution rather than hardcoding static lot sizes, since NSE revises them across expiries (e.g., `KALYANKJIL`: 775 → 1,175 → 1,350 over 2 years).
 
 ## Standard Pipeline Workflow
 

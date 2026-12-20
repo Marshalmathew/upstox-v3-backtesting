@@ -16,6 +16,7 @@ Milestone 3.2 upgrade (100% backwards-compatible with v1 imports):
 from __future__ import annotations
 
 import json
+import logging
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -35,6 +36,7 @@ from resolve_contracts import (
 )
 
 IST_TZ = "Asia/Kolkata"
+logger = logging.getLogger(__name__)
 CANDLE_COLUMNS = ["timestamp", "open", "high", "low", "close", "volume", "open_interest"]
 VALID_V3_UNITS = {"minutes", "hours", "days", "weeks", "months"}
 VALID_V2_EXPIRED_INTERVALS = {
@@ -669,6 +671,7 @@ class UpstoxCandleFetcher:
         underlying_daily_df: pd.DataFrame | None = None,
         max_contracts_this_run: int | None = None,
         resume_from_cache: bool = True,
+        skip_dirty_contracts: bool = True,
     ) -> tuple[pd.DataFrame, dict[str, object]]:
         """Fetch spot-anchored ATM +/- N expired option chains across multiple expiries.
 
@@ -678,8 +681,13 @@ class UpstoxCandleFetcher:
         2. Skipping already-cached contracts cleanly when resuming interrupted runs.
         3. Supporting an optional `max_contracts_this_run` budget cap so multi-month
            downloads can be run in deterministic batches.
+        4. When `skip_dirty_contracts=True` (default), catching OHLC integrity errors
+           per contract, logging them, and recording them in
+           `fetch_summary["skipped_dirty_contracts"]` instead of aborting the chain pull.
 
-        Note: Upstox V2 Expired Instruments retains ~6 months of rolling history.
+        Note: Upstox V2 Expired Instruments is documented as ~6 months, but empirically
+        check `/v2/expired-instruments/expiries` — live depth can reach ~2 years, with
+        occasional empty or dirty older strikes.
         Returns `(stacked_options_df, fetch_summary)`.
         """
         start_dt = date.fromisoformat(from_date)
@@ -720,6 +728,7 @@ class UpstoxCandleFetcher:
         contracts_fetched_api = 0
         contracts_loaded_cache = 0
         contracts_skipped_budget = 0
+        skipped_dirty_contracts: list[dict[str, str]] = []
         expiries_processed = 0
 
         for exp in expiries:
@@ -768,15 +777,35 @@ class UpstoxCandleFetcher:
                 else:
                     contracts_loaded_cache += 1
 
-                df_c = self.fetch_v2_expired_contract(
-                    underlying_key,
-                    contract,
-                    from_date=win_start,
-                    to_date=exp_dt,
-                    interval=interval,
-                    use_cache=True,
-                    force_refresh=not resume_from_cache,
-                )
+                try:
+                    df_c = self.fetch_v2_expired_contract(
+                        underlying_key,
+                        contract,
+                        from_date=win_start,
+                        to_date=exp_dt,
+                        interval=interval,
+                        use_cache=True,
+                        force_refresh=not resume_from_cache,
+                    )
+                except ValueError as exc:
+                    if skip_dirty_contracts and "OHLC integrity violation" in str(exc):
+                        logger.warning(
+                            "Skipping dirty expired contract %s (%s, expiry %s): %s",
+                            contract.trading_symbol,
+                            contract.instrument_key,
+                            contract.expiry,
+                            exc,
+                        )
+                        skipped_dirty_contracts.append(
+                            {
+                                "instrument_key": contract.instrument_key,
+                                "trading_symbol": contract.trading_symbol,
+                                "expiry": contract.expiry,
+                                "reason": str(exc),
+                            }
+                        )
+                        continue
+                    raise
                 if not df_c.empty:
                     frames.append(df_c)
 
@@ -790,8 +819,13 @@ class UpstoxCandleFetcher:
             "contracts_fetched_from_api": contracts_fetched_api,
             "contracts_loaded_from_cache": contracts_loaded_cache,
             "contracts_deferred_by_budget": contracts_skipped_budget,
+            "skipped_dirty_contracts": skipped_dirty_contracts,
             "complete": contracts_skipped_budget == 0,
-            "api_history_note": "Upstox V2 Expired Instruments retains ~6 months of rolling expiries.",
+            "api_history_note": (
+                "Upstox V2 Expired Instruments is documented as ~6 months, but empirically check "
+                "/v2/expired-instruments/expiries — live depth can reach ~2 years, with occasional "
+                "empty or dirty older strikes."
+            ),
         }
 
         if not frames:

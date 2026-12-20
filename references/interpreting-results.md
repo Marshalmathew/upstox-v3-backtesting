@@ -27,7 +27,7 @@ caveats that could overturn it.
 | Verdict | Requires |
 |---|---|
 | **Reject** | Any integrity gate failed, **or** net Sharpe < 0.5 at 1.5x slippage ("UNVIABLE"), **or** friction > ~50% of gross profit with weak signal quality |
-| **Inconclusive** | Integrity passes, but survivorship-exposed universe, **or** < ~3 years / < ~100 independent trades, **or** `N_trials` not honestly counted, **or** options history limited to the 6-month expired window |
+| **Inconclusive** | Integrity passes, but survivorship-exposed universe, **or** < ~3 years / < ~100 independent trades, **or** `N_trials` not honestly counted, **or** options history limited to the unarchived expired API window (doc ~6m / live up to ~2y) |
 | **Promising — needs more evidence** | Passes cost viability; IC t-stat > 2 or monotonic buckets; WFE ≥ 0.5; plateau (not a spike); but only one regime or a short sample |
 | **Paper-trade candidate** | All of the above plus DSR probability ≥ ~0.95 at honest `N_trials`, positive in ≥ 2 distinct regimes, survivorship handled with point-in-time constituents, capacity checked. Still only a candidate: paper-trade before real money |
 
