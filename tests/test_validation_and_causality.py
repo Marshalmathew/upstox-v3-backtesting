@@ -24,6 +24,7 @@ from validation_suite import (
     compute_regime_breakdown,
     compute_signal_autocorrelation,
     compute_walk_forward_efficiency,
+    evaluate_matched_placebo_event_study,
     evaluate_parameter_plateau,
     generate_walk_forward_splits,
     run_cost_stress_matrix,
@@ -273,3 +274,56 @@ def test_validation_suite_tz_sortino_and_plateau_edge_cases():
     assert zero_f_vals == ["-0.2", "0.2"]
     assert zero_i_vals == ["-1", "1"]
     assert neg_i_vals == ["-12", "-8"]
+
+
+def test_matched_placebo_event_study_date_clustered_bootstrap():
+    rng = np.random.default_rng(7)
+    dates = pd.bdate_range("2025-01-01", periods=120)
+
+    # Strong positive edge on event days vs same-day matched placebo
+    ev_rows, pl_rows = [], []
+    for d in dates:
+        day_shock = rng.normal(0.0, 0.5)
+        for side in ("S", "R"):
+            ev_rows.append({"date": d, "side": side, "ret": day_shock + 0.8 + rng.normal(0.0, 0.3)})
+            pl_rows.append({"date": d, "side": side, "ret": day_shock + rng.normal(0.0, 0.3)})
+    res_sig = evaluate_matched_placebo_event_study(
+        pd.DataFrame(ev_rows),
+        pd.DataFrame(pl_rows),
+        outcome_col="ret",
+        match_cols=("side",),
+        block_size=5,
+        n_boot=1000,
+        seed=42,
+    )
+    assert res_sig.n_matched_dates == 120
+    assert res_sig.n_events == 240
+    assert res_sig.n_placebos == 240
+    assert res_sig.mean_diff > 0.5
+    assert res_sig.ci_low > 0.0
+    assert res_sig.p_value_boot < 0.01
+    assert res_sig.passed is True
+
+    # Null effect: identical distribution for events and placebos
+    ev_null = [{"date": d, "ret": rng.normal(0.0, 0.5)} for d in dates]
+    pl_null = [{"date": d, "ret": rng.normal(0.0, 0.5)} for d in dates]
+    res_null = evaluate_matched_placebo_event_study(
+        pd.DataFrame(ev_null),
+        pd.DataFrame(pl_null),
+        outcome_col="ret",
+        block_size=5,
+        n_boot=1000,
+        seed=42,
+    )
+    assert res_null.p_value_boot >= 0.05
+    assert res_null.passed is False
+
+    # Disjoint dates -> empty matched report
+    res_empty = evaluate_matched_placebo_event_study(
+        pd.DataFrame({"date": dates[:5], "ret": [1.0] * 5}),
+        pd.DataFrame({"date": dates[10:15], "ret": [0.0] * 5}),
+        outcome_col="ret",
+    )
+    assert res_empty.n_matched_dates == 0
+    assert res_empty.p_value_boot == 1.0
+    assert res_empty.passed is False

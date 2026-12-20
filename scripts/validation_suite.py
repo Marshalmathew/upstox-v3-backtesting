@@ -880,3 +880,153 @@ def compute_regime_breakdown(
             }
         )
     return pd.DataFrame(rows)
+
+
+# ---------------------------------------------------------------------------
+# Discrete Event / Level Studies: Same-Day Matched Placebo & Block Bootstrap
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class MatchedPlaceboReport:
+    """Result of a discrete event/level study against same-day matched placebo zones."""
+
+    n_events: int
+    n_placebos: int
+    n_matched_dates: int
+    mean_event: float
+    mean_placebo: float
+    mean_diff: float
+    se_boot: float
+    ci_low: float
+    ci_high: float
+    t_stat_hac: float
+    p_value_boot: float
+    block_size: int
+    n_boot: int
+    alpha: float
+    passed: bool
+    matched_daily: pd.DataFrame
+
+
+def evaluate_matched_placebo_event_study(
+    events_df: pd.DataFrame,
+    placebo_df: pd.DataFrame,
+    *,
+    outcome_col: str,
+    date_col: str = "date",
+    match_cols: Sequence[str] = (),
+    block_size: int = 5,
+    n_boot: int = 2000,
+    alpha: float = 0.05,
+    seed: int = 42,
+) -> MatchedPlaceboReport:
+    """Compare discrete events/levels against same-day matched placebo zones.
+
+    Designed for S/R touches, breakouts, gap fills, and other discrete triggers
+    where cross-sectional Rank IC is a poor fit:
+    1. Matches events and placebos strictly within the same `date_col` (plus any
+       optional `match_cols` strata such as direction, ATR bucket, or symbol).
+    2. Clusters to one mean excess outcome per unique trading date so multiple
+       same-day events do not inflate sample size or t-statistics.
+    3. Runs a date-clustered moving-block bootstrap to compute a confidence
+       interval and two-sided p-value robust to serial dependence.
+    """
+    if block_size < 1:
+        raise ValueError("block_size must be >= 1.")
+    if n_boot < 100:
+        raise ValueError("n_boot must be >= 100.")
+    if not (0.0 < alpha < 1.0):
+        raise ValueError("alpha must be in (0, 1).")
+
+    key_cols = [date_col, *match_cols]
+    ev = events_df[key_cols + [outcome_col]].copy()
+    pl = placebo_df[key_cols + [outcome_col]].copy()
+    ev[date_col] = _to_naive_day(ev[date_col])
+    pl[date_col] = _to_naive_day(pl[date_col])
+    ev[outcome_col] = pd.to_numeric(ev[outcome_col], errors="coerce")
+    pl[outcome_col] = pd.to_numeric(pl[outcome_col], errors="coerce")
+    ev = ev.dropna(subset=[outcome_col])
+    pl = pl.dropna(subset=[outcome_col])
+
+    ev_grp = ev.groupby(key_cols, observed=True)[outcome_col].agg(event_mean="mean", n_events="size").reset_index()
+    pl_grp = pl.groupby(key_cols, observed=True)[outcome_col].agg(placebo_mean="mean", n_placebos="size").reset_index()
+
+    merged = ev_grp.merge(pl_grp, on=key_cols, how="inner")
+    if merged.empty:
+        return MatchedPlaceboReport(
+            n_events=0,
+            n_placebos=0,
+            n_matched_dates=0,
+            mean_event=0.0,
+            mean_placebo=0.0,
+            mean_diff=0.0,
+            se_boot=0.0,
+            ci_low=0.0,
+            ci_high=0.0,
+            t_stat_hac=0.0,
+            p_value_boot=1.0,
+            block_size=block_size,
+            n_boot=n_boot,
+            alpha=alpha,
+            passed=False,
+            matched_daily=pd.DataFrame(columns=[date_col, "event_mean", "placebo_mean", "diff", "n_events", "n_placebos"]),
+        )
+
+    merged["diff"] = merged["event_mean"] - merged["placebo_mean"]
+    daily = (
+        merged.groupby(date_col, observed=True)
+        .agg(
+            event_mean=("event_mean", "mean"),
+            placebo_mean=("placebo_mean", "mean"),
+            diff=("diff", "mean"),
+            n_events=("n_events", "sum"),
+            n_placebos=("n_placebos", "sum"),
+        )
+        .sort_index()
+        .reset_index()
+    )
+
+    diffs = daily["diff"].to_numpy(dtype="float64")
+    n_days = len(diffs)
+    mean_event = float(daily["event_mean"].mean())
+    mean_placebo = float(daily["placebo_mean"].mean())
+    mean_diff = float(np.mean(diffs))
+    t_hac = _newey_west_tstat(diffs)
+
+    # Date-clustered circular moving-block bootstrap
+    rng = np.random.default_rng(seed)
+    eff_block = min(block_size, n_days)
+    n_blocks = int(np.ceil(n_days / eff_block))
+    offsets = np.arange(eff_block)
+    starts = rng.integers(0, n_days, size=(n_boot, n_blocks))
+    idx = (starts[:, :, None] + offsets[None, None, :]) % n_days
+    idx = idx.reshape(n_boot, n_blocks * eff_block)[:, :n_days]
+    boot_means = diffs[idx].mean(axis=1)
+
+    se_boot = float(np.std(boot_means, ddof=1)) if n_boot > 1 else 0.0
+    ci_low = float(np.quantile(boot_means, alpha / 2.0))
+    ci_high = float(np.quantile(boot_means, 1.0 - alpha / 2.0))
+
+    # Centered two-sided bootstrap p-value under H0: mean_diff == 0
+    centered = boot_means - mean_diff
+    p_boot = float(np.mean(np.abs(centered) >= abs(mean_diff)))
+    passed = bool(p_boot < alpha and (ci_low > 0.0 or ci_high < 0.0))
+
+    return MatchedPlaceboReport(
+        n_events=int(daily["n_events"].sum()),
+        n_placebos=int(daily["n_placebos"].sum()),
+        n_matched_dates=n_days,
+        mean_event=mean_event,
+        mean_placebo=mean_placebo,
+        mean_diff=mean_diff,
+        se_boot=se_boot,
+        ci_low=ci_low,
+        ci_high=ci_high,
+        t_stat_hac=t_hac,
+        p_value_boot=p_boot,
+        block_size=block_size,
+        n_boot=n_boot,
+        alpha=alpha,
+        passed=passed,
+        matched_daily=daily,
+    )

@@ -130,3 +130,8 @@ Upstox expired option chains provide OHLCV prices and open interest, **not** imp
   Accounts for volatility skew slope $\partial \sigma_{\text{SVI}} / \partial F$:
   $$\Delta_{\text{skew}} = \Delta_{\text{BS}} + \mathcal{V}_{\text{BS}} \cdot \frac{\partial \sigma}{\partial F}$$
 
+## 8. Common Options Research Traps
+
+- **Realized-Vol vs. IV Trap:** Predicting next-day realized range ≠ predicting short-vol P&L. A feature can strongly forecast realized range (e.g., `p = 0.0015`) yet show zero short-straddle edge (`p ≥ 0.107`) if option IV already prices it in. Always evaluate volatility signals against the **implied straddle width** (or IV-adjusted return), not raw realized range alone.
+- **Zero-Volume Spot Index Trap:** Spot index candles such as `NSE_INDEX|Nifty 50` carry **no volume or delivery data**. Any volume, VWAP, order-flow, or delivery-based signal must use the corresponding **futures** (or synthetic futures) series.
+

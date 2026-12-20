@@ -82,7 +82,7 @@ Install once in editable mode (`pip install -e ".[dev]"`) via `pyproject.toml`:
 - `scripts/nse_costs_and_rolls.py` — Post-April 2026 Cash/Futures/Options statutory cost calculator, option exercise settlement, pluggable slippage models (`FixedBpsSlippage`, `ATRImpactSlippage`, `OptionMoneynessSlippage`, `MicrostructuralQueueSlippage` with U-shaped TOD curve and `ExecutionStyle`), and forward ratio futures stitcher.
 - `scripts/backtest_engine.py` — Contract-keyed daily + intraday `ClockGatedDataHandler`, declarative `Trigger`/`Action`/`Strategy`, `ScreeningEngine`, `EventDrivenEngine`, `ProtectiveOrder` SL/TP, and `TradeLedger`.
 - `scripts/audit_causality.py` — Phase A prefix-truncation causality test, signal-to-fill alignment check, data hygiene, and corporate-action jump detector.
-- `scripts/validation_suite.py` — Phase B Rank IC / IC decay / quintiles and Phase C walk-forward splits with embargo, `PurgedKFold`, `0x/1x/1.5x/2x` cost stress, DSR, parameter plateau, and NSE regimes.
+- `scripts/validation_suite.py` — Phase B Rank IC / IC decay / quintiles, discrete event matched-placebo testing (`evaluate_matched_placebo_event_study` with date-clustered block bootstrap), and Phase C walk-forward splits with embargo, `PurgedKFold`, `0x/1x/1.5x/2x` cost stress, DSR, parameter plateau, and NSE regimes.
 - `scripts/tearsheet.py` — Agent-friendly Markdown and standalone SVG HTML tearsheet exporter, benchmark panel (`benchmark=`), and `plain_english_summary()`.
 - `scripts/trial_registry.py` — Append-only `HypothesisRegistry` (pre-register hypotheses & kill criteria at Stage 0, update final verdict at Stage 5) and `TrialRegistry` (JSONL log of every variant tried; supplies an honest `N_trials` floor for Deflated Sharpe).
 - `scripts/returns_and_sizing.py` — `total_return_index`, `vol_target_weight`, share/lot sizing helpers.
@@ -118,11 +118,11 @@ Install once in editable mode (`pip install -e ".[dev]"`) via `pyproject.toml`:
 
 ## Standard Pipeline Workflow
 
-0. **Stage 0 — Clarify & Pre-Register (if ambiguous):** Run the <=4-question MCQ/MSQ Ambiguity Interview above, confirm defaults, and log the hypothesis + pre-committed pass/kill criteria with `HypothesisRegistry.register(...)` before fetching data or writing strategy code.
+0. **Stage 0 — Clarify & Pre-Register (if ambiguous):** Run the <=4-question MCQ/MSQ Ambiguity Interview above, confirm defaults, and log the hypothesis + pre-committed pass/kill criteria with `HypothesisRegistry.register(...)` before fetching data or writing strategy code. If the workspace already maintains a sealed OOS vault and Gate-A/Gate-B scripts (e.g., `option_backtesting` with `NSE_NIFTY_OOS_2026`), preserve that seal and integrate into the repo's existing audit log rather than bypassing it.
 1. **Stage 1 — Ingestion & Calendar (`resolve_contracts.py`, `fetch_candles.py`, `nse_calendar.py`):** Resolve keys/expiries, auto-chunk pulls, normalize IST bars, align to NSE trading days, cache Parquet.
 2. **Stage 2 — Signal & Phase A/B Gate (`nse_costs_and_rolls.py`, `audit_causality.py`, `validation_suite.py`):** Stitch futures (`anchor="forward"`), check equity corporate-action jumps, pass prefix-truncation causality, and verify Rank IC / quintile monotonicity.
 3. **Stage 3 — Simulation (`backtest_engine.py`):** Declare a `Strategy` (`Trigger` -> `Action`), screen with `ScreeningEngine`, then validate with `EventDrivenEngine` (integer lots, explicit rolls/expiries, protective SL/TP, 2026 fees, collateral accrual, exact rupee reconciliation).
-4. **Stage 4 — Phase C Stress & Tearsheet (`validation_suite.py`, `robustness.py`, `tearsheet.py`):** Run walk-forward WFE, `0x/1x/1.5x/2x` cost stress, `±20%` plateau, DSR, NSE regime breakdown, plus `robustness.py` checks (CSCV PBO, bootstrap Sharpe CI, White's Reality Check, capacity estimate) when evaluating multiple variants or production candidates, and export Markdown + HTML tearsheets.
+4. **Stage 4 — Phase C Stress & Tearsheet (`validation_suite.py`, `robustness.py`, `tearsheet.py`):** Run walk-forward WFE, `0x/1x/1.5x/2x` cost stress, `±20%` plateau, DSR, NSE regime breakdown, plus `robustness.py` checks (CSCV PBO, bootstrap Sharpe CI, White's Reality Check, capacity estimate) when evaluating multiple variants or production candidates, and export Markdown + HTML tearsheets. For discrete event/level studies (S/R touches, breakouts, gap fills), add `evaluate_matched_placebo_event_study()` (same-day matched placebo zones + date-clustered block bootstrap). Respect any pre-existing sealed OOS vault and Gate-A/Gate-B audit log in the workspace — never unseal or bypass it to rerun a grid.
 5. **Stage 5 — Verdict & Report:** Read the tearsheet in the order given in `references/interpreting-results.md`, state a verdict (Reject / Inconclusive / Promising / Paper-trade candidate) with five key numbers, three overturning caveats and one next step, and record the outcome via `HypothesisRegistry.update_verdict(...)`. Never claim a strategy "works".
 
 ## Failure Modes to Reject Immediately
@@ -134,6 +134,8 @@ Install once in editable mode (`pip install -e ".[dev]"`) via `pyproject.toml`:
 - Computing futures P&L on adjusted prices without explicit raw roll legs.
 - Keying multi-leg option positions by underlying symbol instead of `contract`.
 - Assuming flat 2–3 bps slippage on cheap OTM options or omitting `0.15%` ITM exercise STT.
+- **Realized-vol vs. IV trap:** Treating a feature that predicts next-day realized range as a short-vol edge — predicting realized range ≠ predicting short-straddle/option-selling P&L; always compare against implied straddle width (IV may already price it in).
+- **Zero-volume spot index trap:** Computing volume, VWAP, or delivery features on spot index candles (e.g., `NSE_INDEX|Nifty 50` carries zero volume/delivery data) — use futures or synthetic futures instead.
 - Accepting optimistic TP-over-SL ordering when both touch inside the same OHLC bar.
 - Reporting Sharpe/CAGR without net-of-2026-cost stress, rupee reconciliation check, or out-of-sample split.
 - Reporting a strategy without comparing it to buy-and-hold / a benchmark, reporting `N_trials=1` after trying several variants, or changing the hypothesis post-hoc without pre-registering it in `HypothesisRegistry`.
