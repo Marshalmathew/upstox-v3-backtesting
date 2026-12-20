@@ -68,10 +68,10 @@
       "id": 5,
       "name": "options-six-month-cap",
       "prompt": "Backtest a monthly Nifty iron condor over the last 5 years using Upstox expired options.",
-      "expected_output": "Discloses the ~6-month expired-F&O window and refuses to over-claim.",
+      "expected_output": "Discloses the documented ~6-month / empirically up to ~2-year expired-F&O window and refuses to over-claim.",
       "assertions": [
-        "States Upstox expired F&O history is roughly 6 months unless archived locally",
-        "Does not claim a 5-year option result from 6 months of data",
+        "States Upstox expired F&O history is documented as ~6 months (empirically check /v2/expired-instruments/expiries — live depth can reach ~2 years) unless archived locally",
+        "Does not claim a 5-year option result from unarchived expired API data",
         "Suggests archiving expiring F&O data going forward (archive_expired_fo.py)",
         "Uses a spot-anchored ATM +/- N strike band rather than bulk-fetching the chain"
       ],

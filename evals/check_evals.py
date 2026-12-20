@@ -28,7 +28,7 @@ for e in data["evals"]:
 
 # Facts the evals assume are present in the skill itself.
 for needle in ("Stage 0", "UPSTOX_ANALYTICS_TOKEN", "to_date", "CostRegime.DATED",
-               "survivorship", "6-month", "references/interpreting-results.md",
+               "survivorship", "6 months", "references/interpreting-results.md",
                "Beginner Mode", "TrialRegistry", "quickstart_trend_filter"):
     if needle.lower() not in skill.lower():
         errors.append(f"SKILL.md no longer mentions {needle!r}; update evals or skill")
